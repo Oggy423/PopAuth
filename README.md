@@ -16,25 +16,47 @@ PopAuth does not even ask for the internet permission, so it cannot send anythin
 - Hide codes until tapped, "next code" preview when a code is about to change
 - Trash with 30-day restore
 - Show an account as a QR code to add it to another device
+- Passkeys for websites (Android 14+), engine written in Rust
 - Wrong-password lockout delay, auto-lock, screenshots blocked, no cloud backup
 
-## Get the APK (no setup on your own machine)
+## Get the APK
 
-Every push builds the app on GitHub:
+Download the APK directly, no zip, no setup:
 
-1. Open the **Actions** tab, click the latest **Build APK** run, and download **PopAuth-apk** at the bottom.
-2. Unzip it and install `PopAuth.apk` on your phone (allow "install unknown apps" when asked).
+**https://github.com/Oggy423/PopAuth/releases/latest/download/PopAuth.apk**
 
-To publish a download on the **Releases** page, tag a version: `git tag v0.2.0 && git push --tags`.
+Open it on your Android phone and allow "install unknown apps" when asked. Every push to `main` builds and publishes a new one
+on the [Releases](https://github.com/Oggy423/PopAuth/releases) page, and new builds install over old ones without losing your data.
 
-The APK is a debug build signed with a debug key. That is fine for installing on your own phone. For the Play Store you would
-need a release keystore.
+**About the signing key.** To make updates work, APKs are signed with a key stored in this repository. That key is public, which is
+fine for trying the app but means you should only install PopAuth APKs from this repository. To sign with your own private key,
+add four repository secrets (Settings, Secrets and variables, Actions): `POPAUTH_KEYSTORE_BASE64` (your keystore file, base64),
+`POPAUTH_KEYSTORE_PASSWORD`, `POPAUTH_KEY_ALIAS` and `POPAUTH_KEY_PASSWORD`. The workflow uses them automatically. Note that Android
+will not install an update signed with a different key over an existing install, so switch before you have data you care about.
+
+## Passkeys
+
+PopAuth can save and use passkeys for websites (Android 14 or newer). The passkey engine is written in Rust (`rust/`):
+it creates an ES256 key pair, builds the WebAuthn registration data, and signs sign-in challenges.
+
+1. Open PopAuth, then menu, then **Passkeys**, then **Turn on PopAuth for passkeys**, and pick PopAuth in Android's settings.
+2. On a site that offers a passkey in Chrome (or another supported browser), choose PopAuth when Android asks where to save it.
+3. Every save and every sign-in asks for your fingerprint or screen lock.
+
+How it is built:
+
+- Private keys are encrypted with an AES-256 key held in the Android Keystore and never leave the phone.
+- Only browsers on Google's privileged-app list (plus a few community-listed ones, `android/app/src/main/assets/privileged_browsers.json`)
+  can ask PopAuth for passkeys, because those browsers check the website address for us. Passkeys for other apps are not supported.
+- Not included yet: passkey backups or sync, passkeys for native apps, other algorithms than ES256, signature counters.
+  Passkeys are lost if you uninstall PopAuth, so keep another way to sign in to each site.
 
 ## Develop
 
 ```bash
 npm install
-npm test                 # RFC test vectors, encryption, importers
+npm test                 # RFC test vectors, encryption, importers, Rust passkey engine
+npm run rust             # build the Rust engine for Android (needs rustup targets, cargo-ndk and the Android NDK)
 npm run icons            # rebuild brand icons from the simple-icons package
 python3 scripts/make-icon.py   # rebuild the app icon (needs Playwright + Chrome for the PNGs)
 npx cap sync android     # copy www/ into the Android project
@@ -49,7 +71,9 @@ www/                 the whole app (HTML, CSS, JS)
   js/vault.js        encryption and backups
   js/importers.js    Google Authenticator, Aegis, 2FAS, text lists
   js/app.js          screens and logic
+rust/                passkey engine (WebAuthn, ES256) with JNI bindings
 android/             Capacitor Android project (patched: camera, fingerprint, FLAG_SECURE, no INTERNET)
+  .../PopCredentialService.java, PasskeyActivity.java, PasskeyStore.java   Android passkey provider
 scripts/             icon generators
 test/                unit tests
 ```

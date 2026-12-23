@@ -10,6 +10,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         // Codes are secrets: block screenshots and hide the app contents in the recent-apps view.
         getWindow().setFlags(WindowManager.LayoutParams.FLAG_SECURE, WindowManager.LayoutParams.FLAG_SECURE);
+        registerPlugin(PasskeysPlugin.class);
         super.onCreate(savedInstanceState);
     }
 }

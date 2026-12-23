@@ -20,4 +20,10 @@
         <item name="android:background">#0C0814</item>
         <item name="windowSplashScreenBackground">#0C0814</item>
     </style>
+
+    <style name="AppTheme.Passkey" parent="Theme.AppCompat.DayNight.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">false</item>
+    </style>
 </resources>

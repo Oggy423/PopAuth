@@ -7,8 +7,9 @@ android {
         applicationId "com.popauth.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0"
+        // Every CI build gets a higher number than the last, so Android always accepts it as an update
+        versionCode 100 + (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
+        versionName "0.3.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
@@ -16,8 +17,29 @@ android {
             ignoreAssetsPattern '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
+    signingConfigs {
+        popauth {
+            // Set these four variables to sign with your own private key (see README). Otherwise the key in the repo is used.
+            def own = System.getenv("POPAUTH_KEYSTORE_FILE")
+            if (own) {
+                storeFile file(own)
+                storePassword System.getenv("POPAUTH_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("POPAUTH_KEY_ALIAS")
+                keyPassword System.getenv("POPAUTH_KEY_PASSWORD")
+            } else {
+                storeFile file("popauth-public.keystore")
+                storePassword "popauth"
+                keyAlias "popauth"
+                keyPassword "popauth"
+            }
+        }
+    }
     buildTypes {
+        debug {
+            signingConfig signingConfigs.popauth
+        }
         release {
+            signingConfig signingConfigs.popauth
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
@@ -35,6 +57,8 @@ dependencies {
     implementation "androidx.appcompat:appcompat:$androidxAppCompatVersion"
     implementation "androidx.coordinatorlayout:coordinatorlayout:$androidxCoordinatorLayoutVersion"
     implementation "androidx.core:core-splashscreen:$coreSplashScreenVersion"
+    implementation "androidx.credentials:credentials:1.3.0"
+    implementation "androidx.biometric:biometric:1.1.0"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"

@@ -1,14 +1,15 @@
 {
   "name": "popauth",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "PopAuth: open-source 2FA authenticator (TOTP) with encrypted vault, encrypted backups and fingerprint unlock",
   "scripts": {
-    "test": "node test/core.test.js && node test/importers.test.js",
+    "test": "node test/core.test.js && node test/importers.test.js && cargo test --manifest-path rust/Cargo.toml",
     "icons": "node scripts/build-icons.mjs",
     "sync": "npx cap sync android",
-    "open:android": "npx cap open android"
+    "open:android": "npx cap open android",
+    "rust": "cd rust && cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android/app/src/main/jniLibs build --release"
   },
   "dependencies": {
     "@capacitor/android": "^6.0.0",

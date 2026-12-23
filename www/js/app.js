@@ -11,7 +11,7 @@ const SETTINGS_KEY = 'popauth.settings';
 const FAILS_KEY = 'popauth.fails';
 const BIO_SERVER = 'com.popauth.app';
 const TRASH_DAYS = 30;
-const APP_VERSION = '0.2.0';
+const APP_VERSION = '0.3.0';
 
 // ---------------------------------------------------------------- state
 const DEFAULTS = { autoLock: 60, lastBackup: 0, sort: 'az', hideCodes: false, bio: false };
@@ -47,6 +47,7 @@ function prepareEntries(list) {
 const cap = window.Capacitor;
 const isNative = !!cap?.isNativePlatform?.();
 const Bio = isNative ? cap.Plugins?.NativeBiometric : null;
+const Passkeys = isNative ? (cap.Plugins?.Passkeys || cap.registerPlugin?.('Passkeys') || null) : null;
 async function bioAvailable() {
   if (!Bio) return false;
   try { return !!(await Bio.isAvailable({ useFallback: false })).isAvailable; } catch { return false; }
@@ -756,12 +757,14 @@ function openMainMenu() {
     <button class="menu-item" data-act="export">${ICON.up}<span>Export<small>${settings.lastBackup ? 'Last backup: ' + new Date(settings.lastBackup).toLocaleDateString() : 'Never backed up'}</small></span></button>
     <button class="menu-item" data-act="import">${ICON.down}<span>Import<small>PopAuth backup, Google Authenticator, Aegis, 2FAS</small></span></button>
     <button class="menu-item" data-act="trash">${ICON.trash}<span>Trash<small>${trashed().length} item${trashed().length === 1 ? '' : 's'}, kept ${TRASH_DAYS} days</small></span></button>
+    ${Passkeys ? `<button class="menu-item" data-act="passkeys">${ICON.key}<span>Passkeys<small>Save and use passkeys for websites</small></span></button>` : ''}
     <button class="menu-item" data-act="settings">${ICON.settings}<span>Settings</span></button>
     <button class="menu-item" data-act="lock">${ICON.lock}<span>Lock now</span></button>
   `, actions({
     export: openExportSheet,
     import: openImportSheet,
     trash: openTrash,
+    passkeys: openPasskeys,
     settings: openSettings,
     lock: lockNow,
   }));
@@ -1074,6 +1077,60 @@ function openTrash() {
       openTrash();
     };
   });
+}
+
+// ---------------------------------------------------------------- passkeys (Android 14+, handled by the Rust engine)
+async function openPasskeys() {
+  let st = { sdk: 0, engine: false };
+  let items = [];
+  try {
+    st = await Passkeys.status();
+    if (st.sdk >= 34) items = (await Passkeys.list()).items || [];
+  } catch {}
+  const supported = st.sdk >= 34;
+  openSheet(`
+    <h2>Passkeys</h2>
+    <p class="sub">${supported
+      ? 'Save passkeys for websites in Chrome and other supported browsers. They stay on this phone, and every use asks for your fingerprint or screen lock.'
+      : 'Passkeys need Android 14 or newer.'}</p>
+    ${supported && !st.engine ? '<p class="warn">The passkey engine is missing from this build. Install the latest PopAuth.apk.</p>' : ''}
+    ${supported ? `<button class="btn primary block" data-act="enable">Turn on PopAuth for passkeys</button>
+      <p class="sub" style="margin-top:10px">Android opens its settings. Choose <b>PopAuth</b> in the list of passkey and password services.</p>
+      <p class="warn">Passkeys are not part of backups yet and are lost if you uninstall PopAuth or reset the phone. Keep another way to sign in to each site.</p>
+      <h2 style="margin-top:18px">Saved on this phone</h2>` : ''}
+    ${supported ? (items.length ? items.map((m) => `<div class="trash-row" data-id="${esc(m.id)}">
+        <div class="meta"><div class="issuer"><span>${esc(m.rpName || m.rpId)}</span></div>
+        <div class="account">${esc(m.userName || m.displayName || '')}${m.created ? ' · ' + esc(new Date(m.created).toLocaleDateString()) : ''}</div></div>
+        <button class="btn danger" data-act="del">Delete</button></div>`).join('')
+      : '<p class="muted">No passkeys yet. When a site offers to create a passkey, choose PopAuth.</p>') : ''}
+  `, (s) => {
+    s.onclick = (ev) => {
+      const el = ev.target.closest('[data-act]');
+      if (!el) return;
+      if (el.dataset.act === 'enable') Passkeys.openSettings().catch(() => toast('Could not open Android settings'));
+      if (el.dataset.act === 'del') {
+        const m = items.find((x) => x.id === el.closest('.trash-row').dataset.id);
+        if (m) openPasskeyDelete(m);
+      }
+    };
+  });
+}
+
+function openPasskeyDelete(m) {
+  openSheet(`
+    <h2>Delete this passkey?</h2>
+    <p class="sub">${esc(m.rpName || m.rpId)}${m.userName ? ' (' + esc(m.userName) + ')' : ''}. You will not be able to sign in with it again. Make sure you have another way to sign in to this site.</p>
+    <div class="row">
+      <button class="btn" data-act="cancel">Cancel</button>
+      <button class="btn danger" data-act="confirm">Delete</button>
+    </div>
+  `, actions({
+    cancel: openPasskeys,
+    confirm: async () => {
+      try { await Passkeys.remove({ id: m.id }); toast('Passkey deleted'); } catch { toast('Could not delete it'); }
+      openPasskeys();
+    },
+  }));
 }
 
 // ---------------------------------------------------------------- change password

@@ -26,32 +26,81 @@ jobs:
           distribution: temurin
           java-version: 17
 
+      # Rust builds the passkey engine. The three Android CPU types cover almost every phone and the emulator.
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
       - name: Install packages
         run: npm ci
 
-      - name: Run tests
+      - name: Run tests (JavaScript and Rust)
         run: npm test
+
+      - name: Build the Rust engine for Android
+        working-directory: rust
+        run: |
+          export ANDROID_NDK_HOME="${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME}"
+          cargo ndk -t arm64-v8a -t armeabi-v7a -t x86_64 -o ../android/app/src/main/jniLibs build --release
+          ls -la ../android/app/src/main/jniLibs/*/
 
       - name: Copy web app into the Android project
         run: npx cap sync android
 
-      - name: Build debug APK
+      # Optional: add these four repository secrets to sign with your own private key instead of the one in the repo
+      - name: Use own signing key (only if secrets are set)
+        env:
+          KS: ${{ secrets.POPAUTH_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS" ]; then
+            echo "$KS" | base64 -d > "$RUNNER_TEMP/own.keystore"
+            echo "POPAUTH_KEYSTORE_FILE=$RUNNER_TEMP/own.keystore" >> "$GITHUB_ENV"
+            echo "POPAUTH_KEYSTORE_PASSWORD=${{ secrets.POPAUTH_KEYSTORE_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "POPAUTH_KEY_ALIAS=${{ secrets.POPAUTH_KEY_ALIAS }}" >> "$GITHUB_ENV"
+            echo "POPAUTH_KEY_PASSWORD=${{ secrets.POPAUTH_KEY_PASSWORD }}" >> "$GITHUB_ENV"
+            echo "Signing with your own key"
+          fi
+
+      - name: Build APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Name the APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk PopAuth.apk
+      - name: Name the APK and check it
+        run: |
+          cp android/app/build/outputs/apk/debug/app-debug.apk PopAuth.apk
+          unzip -l PopAuth.apk | grep -E "libpopauth_core.so|privileged_browsers.json"
+          ls -la PopAuth.apk
 
-      - uses: actions/upload-artifact@v4
+      # Every push to main becomes a release, so there is always one direct link to the newest APK:
+      # https://github.com/Oggy423/PopAuth/releases/latest/download/PopAuth.apk
+      - name: Publish release (push to main)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
         with:
-          name: PopAuth-apk
-          path: PopAuth.apk
+          tag_name: build-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: PopAuth build ${{ github.run_number }}
+          make_latest: true
+          files: PopAuth.apk
+          body: |
+            Download **PopAuth.apk** below and open it on your Android phone.
 
-      # Tagging a version (git tag v0.2.0 && git push --tags) also publishes a download on the Releases page
-      - name: Publish release
+            Direct link to always get the newest build:
+            https://github.com/${{ github.repository }}/releases/latest/download/PopAuth.apk
+
+      - name: Publish release (version tag)
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: PopAuth.apk
+          make_latest: true
