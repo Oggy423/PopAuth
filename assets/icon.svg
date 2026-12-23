@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="18 18 72 72">
+<defs><clipPath id="c"><rect x="18.0" y="18.0" width="72.0" height="72.0" rx="15.84"/></clipPath>
+<radialGradient id="glow" cx="30%" cy="22%" r="85%"><stop offset="0" stop-color="#A78BFA"/><stop offset="0.55" stop-color="#7C3AED"/><stop offset="1" stop-color="#5B21B6"/></radialGradient></defs>
+<g clip-path="url(#c)">
+<rect x="-10" y="-10" width="130" height="130" fill="url(#glow)"/>
+<g transform="translate(-3.80 -4.60)">
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#12052b" fill-opacity="0.38" fill-rule="evenodd" transform="translate(12.60 15.20)"/>
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#3B0F7A" fill-rule="evenodd" transform="translate(7.60 9.20)"/>
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#44158A" fill-rule="evenodd" transform="translate(6.65 8.05)"/>
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#4E1B9B" fill-rule="evenodd" transform="translate(5.70 6.90)"/>
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#5721AB" fill-rule="evenodd" transform="translate(4.75 5.75)"/>
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#6028BC" fill-rule="evenodd" transform="translate(3.80 4.60)"/>
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#692ECC" fill-rule="evenodd" transform="translate(2.85 3.45)"/>
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#7334DD" fill-rule="evenodd" transform="translate(1.90 2.30)"/>
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#7C3AED" fill-rule="evenodd" transform="translate(0.95 1.15)"/>
+<path d="M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z" fill="#FFFFFF" fill-rule="evenodd"/>
+<path d="M36,26H62A19,19 0 0 1 80.6,41H36Z" fill="#EDE9FE" fill-rule="evenodd" opacity="0.0"/>
+</g>
+</g></svg>

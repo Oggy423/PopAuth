@@ -1,0 +1,1133 @@
+import { totp, secondsRemaining, parseOtpauth, buildOtpauth, clearKeyCache } from './totp.js';
+import { normalizeSecret, isValidBase32 } from './base32.js';
+import { createVault, unlockVault, saveVault, exportBackup, importBackup, newId } from './vault.js';
+import { parseImportFile, parseGoogleMigration, isGoogleMigration, normalizeEntry, buildLinksText } from './importers.js';
+import { loadIcons, iconFor } from './icons.js';
+import qrcode from '../vendor/qrcode.mjs';
+
+const $ = (id) => document.getElementById(id);
+const VAULT_KEY = 'popauth.vault';
+const SETTINGS_KEY = 'popauth.settings';
+const FAILS_KEY = 'popauth.fails';
+const BIO_SERVER = 'com.popauth.app';
+const TRASH_DAYS = 30;
+const APP_VERSION = '0.2.0';
+
+// ---------------------------------------------------------------- state
+const DEFAULTS = { autoLock: 60, lastBackup: 0, sort: 'az', hideCodes: false, bio: false };
+const state = { entries: [], key: null, salt: null, iter: null, filter: '', tag: '' };
+const revealed = new Map(); // entry id -> time until which its code is shown (hide-codes mode)
+function loadSettings() {
+  try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; } catch { return { ...DEFAULTS }; }
+}
+let settings = loadSettings();
+function saveSettings() {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings)); } catch {}
+}
+function getRecord() {
+  try { return JSON.parse(localStorage.getItem(VAULT_KEY) || 'null'); } catch { return null; }
+}
+async function persist() {
+  const rec = await saveVault(state.key, state.salt, state.iter, state.entries);
+  localStorage.setItem(VAULT_KEY, JSON.stringify(rec));
+}
+const active = () => state.entries.filter((e) => !e.deleted);
+const trashed = () => state.entries.filter((e) => e.deleted);
+const entryKey = (e) => `${e.issuer}|${e.account}|${e.secret}`;
+
+// Fill in fields that older vaults may not have, and drop things that sat in the trash too long
+function prepareEntries(list) {
+  const cutoff = Date.now() - TRASH_DAYS * 86400000;
+  return list
+    .map((e) => ({ pinned: false, tags: [], added: 0, deleted: 0, ...e }))
+    .filter((e) => !e.deleted || e.deleted > cutoff);
+}
+
+// ---------------------------------------------------------------- native bits (Android app only)
+const cap = window.Capacitor;
+const isNative = !!cap?.isNativePlatform?.();
+const Bio = isNative ? cap.Plugins?.NativeBiometric : null;
+async function bioAvailable() {
+  if (!Bio) return false;
+  try { return !!(await Bio.isAvailable({ useFallback: false })).isAvailable; } catch { return false; }
+}
+
+// ---------------------------------------------------------------- helpers
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+let toastTimer;
+function toast(msg, ms = 2000) {
+  const t = $('toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => t.classList.remove('show'), ms);
+}
+
+function show(screen) {
+  for (const id of ['screen-setup', 'screen-lock', 'screen-main']) $(id).classList.toggle('hidden', id !== screen);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+}
+
+function hue(str) {
+  let h = 0;
+  for (const c of str) h = (h * 31 + c.charCodeAt(0)) % 360;
+  return h;
+}
+
+function groupCode(code) {
+  if (code.length === 6) return code.slice(0, 3) + ' ' + code.slice(3);
+  if (code.length === 8) return code.slice(0, 4) + ' ' + code.slice(4);
+  if (code.length === 7) return code.slice(0, 3) + ' ' + code.slice(3);
+  return code;
+}
+
+const svg = (d) => `<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${d}</svg>`;
+const ICON = {
+  camera: svg('<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>'),
+  image: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M21 16l-5-5-9 9"/>'),
+  key: svg('<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M16 7l3 3"/>'),
+  up: svg('<path d="M12 16V4M7 9l5-5 5 5M5 20h14"/>'),
+  down: svg('<path d="M12 4v12M7 11l5 5 5-5M5 20h14"/>'),
+  lock: svg('<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>'),
+  pass: svg('<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M5 5l2 2M17 17l2 2M5 19l2-2M17 7l2-2"/>'),
+  timer: svg('<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/>'),
+  edit: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/>'),
+  trash: svg('<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>'),
+  dots: '<svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="12" cy="5" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="19" r="1.7"/></svg>',
+  pin: svg('<path d="M9 3h6l-1 6 3 3v2H7v-2l3-3-1-6zM12 14v7"/>'),
+  qr: svg('<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M14 14h3v3h-3zM20 14v.01M14 20h3M20 17v4"/>'),
+  settings: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/>'),
+  sort: svg('<path d="M3 6h13M3 12h9M3 18h5M17 8v11M14 16l3 3 3-3"/>'),
+  eye: svg('<path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>'),
+  finger: svg('<path d="M12 11c0 3-.5 5-2 8"/><path d="M8.5 21c1.5-2.5 2-5 2-7.5a1.5 1.5 0 013 0c0 3-.5 6-2 9"/><path d="M5 18c.7-2 1-4 1-6a6 6 0 0112 0c0 1.5-.1 3-.5 4.5"/><path d="M3 12a9 9 0 0118 0"/>'),
+  info: svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8v.01"/>'),
+  restore: svg('<path d="M3 12a9 9 0 109-9 9 9 0 00-6.4 2.6L3 8"/><path d="M3 3v5h5"/>'),
+  file: svg('<path d="M6 3h8l5 5v13H6z"/><path d="M14 3v5h5"/>'),
+  google: svg('<path d="M21 12c0-.7-.1-1.4-.2-2H12v3.8h5.1a4.4 4.4 0 01-1.9 2.9v2.4h3.1c1.8-1.7 2.7-4.1 2.7-7.1z"/><path d="M12 21c2.5 0 4.7-.8 6.3-2.3l-3.1-2.4c-.9.6-2 .9-3.2.9-2.5 0-4.5-1.7-5.3-3.9H3.5v2.5A9.5 9.5 0 0012 21z"/>'),
+};
+
+// ---------------------------------------------------------------- layers (sheet / scanner) + Android back button
+let layer = null;
+function enterLayer(closeFn) {
+  if (layer) layer.close();
+  else history.pushState({ ui: 1 }, '');
+  layer = { close: closeFn };
+}
+function closeLayer() {
+  if (!layer) return;
+  const l = layer;
+  layer = null;
+  l.close();
+  history.back();
+}
+window.addEventListener('popstate', () => {
+  if (layer) {
+    const l = layer;
+    layer = null;
+    l.close();
+  }
+});
+
+function hideSheet() {
+  const sheet = $('sheet');
+  $('backdrop').classList.add('hidden');
+  sheet.classList.add('hidden');
+  sheet.innerHTML = '';
+  sheet.onclick = null;
+}
+
+function openSheet(html, onMount) {
+  const sheet = $('sheet');
+  // Register the layer first: this closes any previous sheet/scanner before we draw the new one
+  enterLayer(hideSheet);
+  sheet.onclick = null;
+  sheet.innerHTML = '<div class="grab"></div>' + html;
+  $('backdrop').classList.remove('hidden');
+  sheet.classList.remove('hidden');
+  sheet.scrollTop = 0;
+  if (onMount) onMount(sheet);
+}
+$('backdrop').addEventListener('click', closeLayer);
+
+// delegate clicks on [data-act] inside the sheet
+function actions(map) {
+  return (s) => {
+    s.onclick = (ev) => {
+      const el = ev.target.closest('[data-act]');
+      if (el && map[el.dataset.act]) map[el.dataset.act](el, ev);
+    };
+  };
+}
+
+// ---------------------------------------------------------------- unlock / lock
+const failState = () => {
+  try { return { n: 0, until: 0, ...JSON.parse(localStorage.getItem(FAILS_KEY) || '{}') }; } catch { return { n: 0, until: 0 }; }
+};
+function recordFail() {
+  const s = failState();
+  s.n += 1;
+  if (s.n >= 3) s.until = Date.now() + Math.min(300, 5 * 2 ** (s.n - 3)) * 1000;
+  localStorage.setItem(FAILS_KEY, JSON.stringify(s));
+}
+const clearFails = () => localStorage.removeItem(FAILS_KEY);
+
+let lockTimer = 0;
+function updateLockout() {
+  const err = $('lock-error');
+  const btn = $('lock-btn');
+  const left = Math.ceil((failState().until - Date.now()) / 1000);
+  if (left > 0) {
+    err.textContent = `Too many wrong attempts. Try again in ${left}s.`;
+    btn.disabled = true;
+    if (!lockTimer) lockTimer = setInterval(updateLockout, 500);
+  } else {
+    if (lockTimer) {
+      clearInterval(lockTimer);
+      lockTimer = 0;
+      if (err.textContent.startsWith('Too many')) err.textContent = '';
+    }
+    btn.disabled = false;
+  }
+}
+
+async function showLock() {
+  show('screen-lock');
+  $('lock-pass').value = '';
+  $('lock-error').textContent = '';
+  updateLockout();
+  const useBio = settings.bio && (await bioAvailable());
+  $('bio-btn').classList.toggle('hidden', !useBio);
+  if (useBio) tryBio();
+  else setTimeout(() => $('lock-pass').focus(), 50);
+}
+
+async function unlockWith(password) {
+  const res = await unlockVault(password, getRecord());
+  clearFails();
+  Object.assign(state, { entries: prepareEntries(res.entries), key: res.key, salt: res.salt, iter: res.iter });
+  enterMain();
+}
+
+let bioBusy = false;
+async function tryBio() {
+  if (bioBusy || !Bio || state.key) return;
+  bioBusy = true;
+  try {
+    await Bio.verifyIdentity({ reason: 'Unlock PopAuth', title: 'Unlock PopAuth', subtitle: '', description: '', negativeButtonText: 'Use password', useFallback: false, maxAttempts: 3 });
+    const cred = await Bio.getCredentials({ server: BIO_SERVER });
+    await unlockWith(cred.password);
+  } catch {
+    // cancelled, or the stored password no longer matches: the password field still works
+  } finally {
+    bioBusy = false;
+  }
+}
+$('bio-btn').addEventListener('click', tryBio);
+
+function boot() {
+  clearKeyCache();
+  loadIcons();
+  if (getRecord()) showLock();
+  else show('screen-setup');
+}
+
+$('form-setup').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const p1 = $('setup-pass').value;
+  const p2 = $('setup-pass2').value;
+  const err = $('setup-error');
+  err.textContent = '';
+  if (p1.length < 8) return (err.textContent = 'Use at least 8 characters.');
+  if (p1 !== p2) return (err.textContent = 'Passwords do not match.');
+  const btn = $('setup-btn');
+  btn.disabled = true;
+  btn.textContent = 'Creating…';
+  try {
+    const { record, key } = await createVault(p1, []);
+    localStorage.setItem(VAULT_KEY, JSON.stringify(record));
+    Object.assign(state, { entries: [], key, salt: record.salt, iter: record.iter });
+    $('setup-pass').value = $('setup-pass2').value = '';
+    enterMain();
+  } catch (ex) {
+    err.textContent = 'Could not create the vault: ' + ex.message;
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Create vault';
+  }
+});
+
+$('form-lock').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (failState().until > Date.now()) return updateLockout();
+  const err = $('lock-error');
+  const btn = $('lock-btn');
+  err.textContent = '';
+  btn.disabled = true;
+  btn.textContent = 'Unlocking…';
+  try {
+    await unlockWith($('lock-pass').value);
+    $('lock-pass').value = '';
+  } catch (ex) {
+    recordFail();
+    err.textContent = ex.message;
+    $('lock-pass').select();
+  } finally {
+    btn.textContent = 'Unlock';
+    btn.disabled = false;
+    updateLockout();
+  }
+});
+
+function lockNow() {
+  closeLayer();
+  stopScan();
+  Object.assign(state, { entries: [], key: null, salt: null, iter: null, filter: '', tag: '' });
+  revealed.clear();
+  $('list').innerHTML = '';
+  $('search').value = '';
+  $('searchbar').classList.add('hidden');
+  clearKeyCache();
+  showLock();
+}
+
+function enterMain() {
+  show('screen-main');
+  persist().catch(() => {}); // saves migrated fields / purged trash
+  renderList();
+}
+
+// ---------------------------------------------------------------- list + live codes
+function visibleEntries() {
+  const q = state.filter.trim().toLowerCase();
+  let list = active();
+  if (state.tag) list = list.filter((e) => e.tags.includes(state.tag));
+  if (q) list = list.filter((e) => (e.issuer + ' ' + e.account + ' ' + e.tags.join(' ')).toLowerCase().includes(q));
+  const name = (e) => (e.issuer || e.account).toLowerCase();
+  const cmp = {
+    az: (a, b) => name(a).localeCompare(name(b)),
+    new: (a, b) => b.added - a.added || name(a).localeCompare(name(b)),
+    old: (a, b) => a.added - b.added || name(a).localeCompare(name(b)),
+  }[settings.sort] || ((a, b) => name(a).localeCompare(name(b)));
+  return list.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || cmp(a, b));
+}
+
+function avatarHtml(e) {
+  const label = e.issuer || e.account || '?';
+  const icon = iconFor(e.issuer) || iconFor(e.account.split('@').pop().split('.')[0]);
+  if (icon) {
+    return `<div class="avatar brand"><i style="--icon:url(icons/${icon.slug}.svg);--c:${icon.color}"></i></div>`;
+  }
+  return `<div class="avatar" style="background:hsl(${hue(label)} 45% 34%)">${esc(label.trim().charAt(0).toUpperCase())}</div>`;
+}
+
+function renderChips() {
+  const tags = [...new Set(active().flatMap((e) => e.tags))].sort((a, b) => a.localeCompare(b));
+  if (state.tag && !tags.includes(state.tag)) state.tag = '';
+  const box = $('chips');
+  box.classList.toggle('hidden', tags.length === 0);
+  box.innerHTML = tags.length
+    ? `<button class="chip ${state.tag ? '' : 'on'}" data-tag="">All</button>` +
+      tags.map((t) => `<button class="chip ${state.tag === t ? 'on' : ''}" data-tag="${esc(t)}">${esc(t)}</button>`).join('')
+    : '';
+}
+$('chips').addEventListener('click', (ev) => {
+  const b = ev.target.closest('[data-tag]');
+  if (!b) return;
+  state.tag = b.dataset.tag;
+  renderList();
+});
+
+function renderList() {
+  const list = $('list');
+  const items = visibleEntries();
+  const total = active().length;
+  $('empty').classList.toggle('hidden', total > 0);
+  $('backup-banner').classList.toggle('hidden', !(total > 0 && !settings.lastBackup));
+  renderChips();
+  list.innerHTML = items
+    .map((e) => `<article class="card ${e.pinned ? 'pinned' : ''}" data-id="${esc(e.id)}">
+        ${avatarHtml(e)}
+        <div class="meta">
+          <div class="issuer">${e.pinned ? ICON.pin.replace('width="22" height="22"', 'width="14" height="14"') : ''}<span>${esc(e.issuer || e.account)}</span></div>
+          <div class="account">${e.issuer ? esc(e.account) : '&nbsp;'}</div>
+          ${e.tags.length ? `<div class="tags">${e.tags.map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>` : ''}
+          <div class="code" data-code>••• •••</div>
+          <div class="next" data-next></div>
+        </div>
+        <svg class="ring" viewBox="0 0 36 36"><circle class="bg" cx="18" cy="18" r="15"/><circle class="fg" cx="18" cy="18" r="15"/></svg>
+        <button class="more" data-more aria-label="Options">${ICON.dots}</button>
+      </article>`)
+    .join('');
+  tick(true);
+}
+
+const CIRC = 2 * Math.PI * 15;
+async function tick(force) {
+  if (!state.key) return;
+  const now = Date.now();
+  for (const card of $('list').children) {
+    const entry = state.entries.find((e) => e.id === card.dataset.id);
+    if (!entry) continue;
+    const left = secondsRemaining(entry.period, now);
+    const fraction = (left - (now % 1000) / 1000) / entry.period;
+    const fg = card.querySelector('.fg');
+    fg.style.strokeDasharray = CIRC.toFixed(2);
+    fg.style.strokeDashoffset = (CIRC * (1 - Math.max(0, Math.min(1, fraction)))).toFixed(2);
+    card.classList.toggle('urgent', left <= 5);
+    card.classList.toggle('soon', left <= 10);
+    const counter = Math.floor(now / 1000 / entry.period);
+    if (force || card.dataset.counter !== String(counter)) {
+      card.dataset.counter = String(counter);
+      try {
+        const opts = { period: entry.period, digits: entry.digits, algorithm: entry.algorithm };
+        card.dataset.raw = await totp(entry.secret, { ...opts, time: now });
+        card.dataset.next = await totp(entry.secret, { ...opts, time: now + entry.period * 1000 });
+      } catch {
+        card.dataset.raw = '';
+        card.dataset.next = '';
+      }
+    }
+    paintCard(card, now);
+  }
+}
+
+function paintCard(card, now = Date.now()) {
+  const raw = card.dataset.raw;
+  const masked = settings.hideCodes && !((revealed.get(card.dataset.id) || 0) > now);
+  const codeEl = card.querySelector('[data-code]');
+  const nextEl = card.querySelector('[data-next]');
+  if (!raw) {
+    codeEl.textContent = 'Error';
+    return;
+  }
+  const text = masked ? '••• •••' : groupCode(raw);
+  if (codeEl.textContent !== text) codeEl.textContent = text;
+  codeEl.classList.toggle('masked', masked);
+  const nextText = masked ? '' : `Next  ${groupCode(card.dataset.next || '')}`;
+  if (nextEl.textContent !== nextText) nextEl.textContent = nextText;
+}
+setInterval(() => tick(false), 250);
+
+$('list').addEventListener('click', async (ev) => {
+  const card = ev.target.closest('.card');
+  if (!card) return;
+  const id = card.dataset.id;
+  if (ev.target.closest('[data-more]')) return openEntryMenu(id);
+  const masked = settings.hideCodes && !((revealed.get(id) || 0) > Date.now());
+  if (masked) {
+    revealed.set(id, Date.now() + 10000);
+    return paintCard(card);
+  }
+  if (card.dataset.raw) {
+    await copyText(card.dataset.raw);
+    toast('Code copied');
+  }
+});
+
+$('btn-search').addEventListener('click', () => {
+  const bar = $('searchbar');
+  const open = bar.classList.toggle('hidden') === false;
+  if (open) $('search').focus();
+  else {
+    $('search').value = '';
+    state.filter = '';
+    renderList();
+  }
+});
+$('search').addEventListener('input', (e) => {
+  state.filter = e.target.value;
+  renderList();
+});
+
+// ---------------------------------------------------------------- add / import many
+// Adds parsed accounts. Duplicates are skipped; matching accounts in the trash are restored.
+async function addMany(list) {
+  const known = new Map(state.entries.map((e) => [entryKey(e), e]));
+  let added = 0;
+  let dupes = 0;
+  let restored = 0;
+  let invalid = 0;
+  for (const raw of list) {
+    const n = normalizeEntry(raw);
+    if (!n) {
+      invalid++;
+      continue;
+    }
+    const hit = known.get(entryKey(n));
+    if (hit) {
+      if (hit.deleted) {
+        hit.deleted = 0;
+        restored++;
+      } else dupes++;
+      continue;
+    }
+    const entry = { id: newId(), ...n };
+    state.entries.push(entry);
+    known.set(entryKey(entry), entry);
+    added++;
+  }
+  if (added || restored) {
+    await persist();
+    renderList();
+  }
+  return { added, dupes, restored, invalid };
+}
+
+function summary({ added, dupes, restored, invalid }, skipped = 0) {
+  const parts = [`Added ${added}`];
+  if (restored) parts.push(`restored ${restored}`);
+  if (dupes) parts.push(`${dupes} already there`);
+  const bad = invalid + skipped;
+  if (bad) parts.push(`${bad} not supported`);
+  return parts.join(', ');
+}
+
+// ---------------------------------------------------------------- add account
+$('btn-add').addEventListener('click', openAddSheet);
+function openAddSheet() {
+  openSheet(`
+    <h2>Add account</h2>
+    <p class="sub">Choose how to add a new 2FA code.</p>
+    <button class="menu-item" data-act="scan">${ICON.camera}<span>Scan a QR code<small>Also works for Google Authenticator exports</small></span></button>
+    <button class="menu-item" data-act="image">${ICON.image}<span>Import QR from an image</span></button>
+    <button class="menu-item" data-act="manual">${ICON.key}<span>Enter a setup key</span></button>
+    <button class="menu-item" data-act="import">${ICON.down}<span>Import from another app<small>Google Authenticator, Aegis, 2FAS, text list</small></span></button>
+  `, actions({
+    scan: startScan,
+    image: () => { closeLayer(); $('scan-file').click(); },
+    manual: () => openManualForm(),
+    import: openImportSheet,
+  }));
+}
+
+function openManualForm() {
+  openSheet(`
+    <h2>Enter a setup key</h2>
+    <p class="sub">You can find this key next to the QR code on the website.</p>
+    <form id="manual-form" autocomplete="off">
+      <label class="field"><span>Service</span><input name="issuer" placeholder="GitHub"></label>
+      <label class="field"><span>Account</span><input name="account" placeholder="you@example.com" required></label>
+      <label class="field"><span>Secret key</span><input class="mono" name="secret" placeholder="JBSW Y3DP EHPK 3PXP" autocapitalize="characters" spellcheck="false" required></label>
+      <details>
+        <summary>Advanced</summary>
+        <div class="grid2">
+          <label class="field"><span>Digits</span><select name="digits"><option>6</option><option>7</option><option>8</option></select></label>
+          <label class="field"><span>Period (s)</span><input name="period" type="number" min="1" max="300" value="30"></label>
+          <label class="field"><span>Algorithm</span><select name="algorithm"><option>SHA1</option><option>SHA256</option><option>SHA512</option></select></label>
+        </div>
+      </details>
+      <p class="error" id="manual-error"></p>
+      <button class="btn primary block" type="submit">Add</button>
+    </form>
+  `, (s) => {
+    s.querySelector('#manual-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const secret = normalizeSecret(f.get('secret'));
+      if (!isValidBase32(secret)) return (s.querySelector('#manual-error').textContent = 'That secret key is not valid. Use letters A–Z and digits 2–7.');
+      const r = await addMany([{
+        issuer: String(f.get('issuer')).trim(),
+        account: String(f.get('account')).trim(),
+        secret,
+        algorithm: f.get('algorithm'),
+        digits: parseInt(f.get('digits'), 10),
+        period: parseInt(f.get('period'), 10) || 30,
+      }]);
+      if (r.added || r.restored) {
+        closeLayer();
+        toast('Account added');
+      } else {
+        toast('That account is already added');
+      }
+    });
+  });
+}
+
+// ---------------------------------------------------------------- entry menu: pin, edit, QR, trash
+function openEntryMenu(id) {
+  const e = state.entries.find((x) => x.id === id);
+  if (!e) return;
+  openSheet(`
+    <h2>${esc(e.issuer || e.account)}</h2>
+    <p class="sub">${esc(e.issuer ? e.account : '')}</p>
+    <button class="menu-item" data-act="pin">${ICON.pin}<span>${e.pinned ? 'Unpin from top' : 'Pin to top'}</span></button>
+    <button class="menu-item" data-act="edit">${ICON.edit}<span>Edit name and tags</span></button>
+    <button class="menu-item" data-act="qr">${ICON.qr}<span>Show QR code and key<small>To add this account on another device</small></span></button>
+    <button class="menu-item danger" data-act="trash">${ICON.trash}<span>Move to trash</span></button>
+  `, actions({
+    pin: async () => {
+      e.pinned = !e.pinned;
+      await persist();
+      closeLayer();
+      renderList();
+    },
+    edit: () => openEditForm(e),
+    qr: () => openQr(e),
+    trash: async () => {
+      e.deleted = Date.now();
+      await persist();
+      closeLayer();
+      renderList();
+      toast('Moved to trash');
+    },
+  }));
+}
+
+function openEditForm(e) {
+  openSheet(`
+    <h2>Edit account</h2>
+    <form id="edit-form" autocomplete="off">
+      <label class="field"><span>Service</span><input name="issuer" value="${esc(e.issuer)}"></label>
+      <label class="field"><span>Account</span><input name="account" value="${esc(e.account)}" required></label>
+      <label class="field"><span>Tags</span><input name="tags" value="${esc(e.tags.join(', '))}" placeholder="work, banking"><small>Separate tags with commas. Tags let you filter the list.</small></label>
+      <button class="btn primary block" type="submit">Save</button>
+    </form>
+  `, (s) => {
+    s.querySelector('#edit-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(ev.target);
+      e.issuer = String(f.get('issuer')).trim();
+      e.account = String(f.get('account')).trim();
+      e.tags = [...new Set(String(f.get('tags')).split(',').map((t) => t.trim()).filter(Boolean))].slice(0, 10);
+      await persist();
+      closeLayer();
+      renderList();
+    });
+  });
+}
+
+function openQr(e) {
+  const qr = qrcode(0, 'M');
+  qr.addData(buildOtpauth(e));
+  qr.make();
+  const key = e.secret.match(/.{1,4}/g).join(' ');
+  openSheet(`
+    <h2>${esc(e.issuer || e.account)}</h2>
+    <p class="sub">Scan this with another authenticator app. Anyone who can see it can make codes for this account, so keep it private.</p>
+    <div class="qrbox">${qr.createSvgTag({ cellSize: 4, margin: 0, scalable: true })}</div>
+    <div class="keybox" id="keybox">${esc(key)}</div>
+    <div class="row"><button class="btn" data-act="copy">Copy key</button><button class="btn primary" data-act="done">Done</button></div>
+  `, actions({
+    copy: async () => { await copyText(e.secret); toast('Key copied'); },
+    done: closeLayer,
+  }));
+}
+
+// ---------------------------------------------------------------- QR scanning
+let stream = null;
+let scanRaf = 0;
+let scanning = false;
+
+async function startScan() {
+  const video = $('scan-video');
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' } }, audio: false });
+  } catch {
+    toast('Camera not available. Try importing an image instead.');
+    return;
+  }
+  $('backdrop').classList.add('hidden');
+  $('sheet').classList.add('hidden');
+  $('scanner').classList.remove('hidden');
+  enterLayer(stopScan);
+  $('scan-hint').textContent = 'Point the camera at the QR code';
+  video.srcObject = stream;
+  await video.play().catch(() => {});
+  scanning = true;
+  scanRaf = requestAnimationFrame(scanLoop);
+}
+
+function scanLoop() {
+  if (!scanning) return;
+  const video = $('scan-video');
+  const canvas = $('scan-canvas');
+  if (video.readyState >= 2 && video.videoWidth) {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    const scale = Math.min(1, 640 / video.videoWidth);
+    canvas.width = Math.round(video.videoWidth * scale);
+    canvas.height = Math.round(video.videoHeight * scale);
+    ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    const hit = window.jsQR(img.data, img.width, img.height, { inversionAttempts: 'dontInvert' });
+    if (hit && hit.data) {
+      handleScanned(hit.data);
+      return;
+    }
+  }
+  scanRaf = requestAnimationFrame(scanLoop);
+}
+
+function stopScan() {
+  scanning = false;
+  cancelAnimationFrame(scanRaf);
+  if (stream) stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  $('scan-video').srcObject = null;
+  $('scanner').classList.add('hidden');
+}
+
+function resumeScanSoon() {
+  setTimeout(() => {
+    if (stream && !scanning) {
+      scanning = true;
+      scanRaf = requestAnimationFrame(scanLoop);
+    }
+  }, 1300);
+}
+
+// Handles any scanned text. Returns { done, message } where done=false means "keep scanning".
+async function processCode(text) {
+  if (isGoogleMigration(text)) {
+    const res = parseGoogleMigration(text);
+    const r = await addMany(res.entries);
+    const more = res.batch.size > 1 && res.batch.index < res.batch.size - 1;
+    const msg = summary(r, res.skipped) + (more ? `. Now scan code ${res.batch.index + 2} of ${res.batch.size}` : '');
+    return { done: !more, message: msg };
+  }
+  const parsed = parseOtpauth(text);
+  const r = await addMany([parsed]);
+  return { done: true, message: r.added || r.restored ? 'Account added' : 'That account is already added' };
+}
+
+async function handleScanned(text) {
+  scanning = false;
+  try {
+    const { done, message } = await processCode(text);
+    if (done) {
+      closeLayer();
+      toast(message, 3200);
+    } else {
+      $('scan-hint').textContent = message;
+      resumeScanSoon();
+    }
+  } catch (ex) {
+    $('scan-hint').textContent = ex.message + '. Try another code.';
+    resumeScanSoon();
+  }
+}
+
+$('scan-close').addEventListener('click', closeLayer);
+$('scan-file').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  try {
+    const bmp = await createImageBitmap(file);
+    const scale = Math.min(1, 1200 / Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = Math.round(bmp.width * scale);
+    c.height = Math.round(bmp.height * scale);
+    const ctx = c.getContext('2d');
+    ctx.drawImage(bmp, 0, 0, c.width, c.height);
+    const img = ctx.getImageData(0, 0, c.width, c.height);
+    const hit = window.jsQR(img.data, img.width, img.height);
+    if (!hit) return toast('No QR code found in that image');
+    if (layer) closeLayer();
+    const { message } = await processCode(hit.data);
+    toast(message, 3200);
+  } catch (ex) {
+    toast(ex.message || 'Could not read that image');
+  }
+});
+
+// ---------------------------------------------------------------- main menu
+$('btn-menu').addEventListener('click', openMainMenu);
+$('banner-backup').addEventListener('click', openExportSheet);
+
+function openMainMenu() {
+  openSheet(`
+    <h2>Menu</h2>
+    <p class="sub">${active().length} account${active().length === 1 ? '' : 's'}</p>
+    <button class="menu-item" data-act="export">${ICON.up}<span>Export<small>${settings.lastBackup ? 'Last backup: ' + new Date(settings.lastBackup).toLocaleDateString() : 'Never backed up'}</small></span></button>
+    <button class="menu-item" data-act="import">${ICON.down}<span>Import<small>PopAuth backup, Google Authenticator, Aegis, 2FAS</small></span></button>
+    <button class="menu-item" data-act="trash">${ICON.trash}<span>Trash<small>${trashed().length} item${trashed().length === 1 ? '' : 's'}, kept ${TRASH_DAYS} days</small></span></button>
+    <button class="menu-item" data-act="settings">${ICON.settings}<span>Settings</span></button>
+    <button class="menu-item" data-act="lock">${ICON.lock}<span>Lock now</span></button>
+  `, actions({
+    export: openExportSheet,
+    import: openImportSheet,
+    trash: openTrash,
+    settings: openSettings,
+    lock: lockNow,
+  }));
+}
+
+// ---------------------------------------------------------------- settings
+const LOCK_OPTIONS = [[0, 'Immediately'], [30, 'After 30 seconds'], [60, 'After 1 minute'], [300, 'After 5 minutes'], [900, 'After 15 minutes'], [-1, 'Never']];
+const SORT_OPTIONS = [['az', 'A to Z'], ['new', 'Newest first'], ['old', 'Oldest first']];
+const lockLabel = () => (LOCK_OPTIONS.find((o) => o[0] === settings.autoLock) || LOCK_OPTIONS[2])[1];
+const sortLabel = () => (SORT_OPTIONS.find((o) => o[0] === settings.sort) || SORT_OPTIONS[0])[1];
+
+async function openSettings() {
+  const canBio = await bioAvailable();
+  openSheet(`
+    <h2>Settings</h2>
+    <p class="sub">PopAuth ${APP_VERSION}</p>
+    <button class="menu-item" data-act="autolock">${ICON.timer}<span>Auto-lock<small>${lockLabel()}</small></span></button>
+    <button class="menu-item" data-act="sort">${ICON.sort}<span>Sort order<small>${sortLabel()}. Pinned accounts stay on top</small></span></button>
+    <button class="menu-item" data-act="hide">${ICON.eye}<span>Hide codes<small>Tap a card to reveal its code for 10 seconds</small></span><div class="switch ${settings.hideCodes ? 'on' : ''}"></div></button>
+    ${canBio ? `<button class="menu-item" data-act="bio">${ICON.finger}<span>Fingerprint unlock<small>Unlock with your fingerprint instead of typing the password</small></span><div class="switch ${settings.bio ? 'on' : ''}"></div></button>` : ''}
+    <button class="menu-item" data-act="password">${ICON.pass}<span>Change password</span></button>
+    <button class="menu-item" data-act="about">${ICON.info}<span>About PopAuth</span></button>
+  `, actions({
+    autolock: openAutoLock,
+    sort: openSortSheet,
+    hide: () => {
+      settings.hideCodes = !settings.hideCodes;
+      saveSettings();
+      revealed.clear();
+      renderList();
+      openSettings();
+    },
+    bio: () => (settings.bio ? disableBio() : openEnableBio()),
+    password: openChangePassword,
+    about: openAbout,
+  }));
+}
+
+function pickSheet(title, sub, options, current, onPick) {
+  openSheet(`
+    <h2>${title}</h2>
+    <p class="sub">${sub}</p>
+    ${options.map(([v, l]) => `<button class="menu-item" data-act="pick" data-v="${v}"><span>${l}${v === current ? ' ✓' : ''}</span></button>`).join('')}
+  `, actions({ pick: (el) => onPick(el.dataset.v) }));
+}
+function openAutoLock() {
+  pickSheet('Auto-lock', 'Lock the app after it has been in the background for:', LOCK_OPTIONS, settings.autoLock, (v) => {
+    settings.autoLock = parseInt(v, 10);
+    saveSettings();
+    openSettings();
+  });
+}
+function openSortSheet() {
+  pickSheet('Sort order', 'How accounts are ordered in the list.', SORT_OPTIONS, settings.sort, (v) => {
+    settings.sort = v;
+    saveSettings();
+    renderList();
+    openSettings();
+  });
+}
+
+function openAbout() {
+  openSheet(`
+    <h2>PopAuth ${APP_VERSION}</h2>
+    <p class="sub">Free, open-source two-factor authenticator. Your codes are encrypted on this device with AES-256 and never leave it. PopAuth has no accounts, no tracking and no ads.</p>
+    <p class="sub">Brand icons come from the Simple Icons project (CC0). Logos belong to their owners.</p>
+    <p class="sub">github.com/Oggy423/PopAuth</p>
+    <button class="btn block" data-act="back">Back</button>
+  `, actions({ back: openSettings }));
+}
+
+// ---------------------------------------------------------------- fingerprint unlock
+function openEnableBio() {
+  openSheet(`
+    <h2>Fingerprint unlock</h2>
+    <p class="sub">Enter your password once. It is stored in the Android Keystore and only released after your fingerprint is confirmed. You can still always use the password.</p>
+    <form id="bio-form" autocomplete="off">
+      <label class="field"><span>Password</span><input name="pw" type="password" required autocomplete="current-password"></label>
+      <p class="error" id="bio-error"></p>
+      <button class="btn primary block" type="submit" id="bio-go">Turn on</button>
+    </form>
+  `, (s) => {
+    s.querySelector('#bio-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const pw = String(new FormData(e.target).get('pw'));
+      const err = s.querySelector('#bio-error');
+      const btn = s.querySelector('#bio-go');
+      err.textContent = '';
+      btn.disabled = true;
+      btn.textContent = 'Checking…';
+      try {
+        await unlockVault(pw, getRecord());
+        await Bio.verifyIdentity({ reason: 'Confirm your fingerprint', title: 'Turn on fingerprint unlock', subtitle: '', description: '', negativeButtonText: 'Cancel', useFallback: false, maxAttempts: 3 });
+        await Bio.setCredentials({ username: 'vault', password: pw, server: BIO_SERVER });
+        settings.bio = true;
+        saveSettings();
+        toast('Fingerprint unlock is on');
+        openSettings();
+      } catch (ex) {
+        err.textContent = /Wrong password/.test(ex.message) ? ex.message : 'Fingerprint was not confirmed. Nothing was changed.';
+        btn.disabled = false;
+        btn.textContent = 'Turn on';
+      }
+    });
+  });
+}
+async function disableBio() {
+  try { await Bio.deleteCredentials({ server: BIO_SERVER }); } catch {}
+  settings.bio = false;
+  saveSettings();
+  toast('Fingerprint unlock is off');
+  openSettings();
+}
+
+// ---------------------------------------------------------------- export
+function openExportSheet() {
+  if (!active().length) {
+    closeLayer();
+    return toast('Nothing to export yet');
+  }
+  openSheet(`
+    <h2>Export</h2>
+    <p class="sub">Choose a format.</p>
+    <button class="menu-item" data-act="enc">${ICON.lock}<span>Encrypted backup (recommended)<small>Protected with a password. Restores everything, including tags and pins.</small></span></button>
+    <button class="menu-item danger" data-act="plain">${ICON.file}<span>Plain text list (not encrypted)<small>One otpauth:// link per line, to move to another app</small></span></button>
+  `, actions({ enc: openEncryptedExport, plain: openPlainExport }));
+}
+
+function openEncryptedExport() {
+  openSheet(`
+    <h2>Encrypted backup</h2>
+    <p class="sub">The file is encrypted with the password you choose here. You need that password to restore it.</p>
+    <form id="export-form" autocomplete="off">
+      <label class="field"><span>Backup password</span><input name="p1" type="password" minlength="8" required autocomplete="new-password"></label>
+      <label class="field"><span>Confirm password</span><input name="p2" type="password" minlength="8" required autocomplete="new-password"></label>
+      <p class="error" id="export-error"></p>
+      <button class="btn primary block" type="submit" id="export-btn">Export</button>
+    </form>
+  `, (s) => {
+    s.querySelector('#export-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const f = new FormData(ev.target);
+      const err = s.querySelector('#export-error');
+      if (f.get('p1') !== f.get('p2')) return (err.textContent = 'Passwords do not match.');
+      const btn = s.querySelector('#export-btn');
+      btn.disabled = true;
+      btn.textContent = 'Encrypting…';
+      try {
+        const text = await exportBackup(active(), String(f.get('p1')));
+        await deliverFile(`popauth-backup-${new Date().toISOString().slice(0, 10)}.json`, text, 'application/json');
+        settings.lastBackup = Date.now();
+        saveSettings();
+        closeLayer();
+        renderList();
+      } catch (ex) {
+        err.textContent = 'Export failed: ' + ex.message;
+        btn.disabled = false;
+        btn.textContent = 'Export';
+      }
+    });
+  });
+}
+
+function openPlainExport() {
+  openSheet(`
+    <h2>Plain text export</h2>
+    <p class="warn">This file is NOT encrypted. Anyone who gets it can make codes for all your accounts. Delete it as soon as you have imported it elsewhere.</p>
+    <form id="plain-form" autocomplete="off">
+      <label class="field"><span>Confirm with your password</span><input name="pw" type="password" required autocomplete="current-password"></label>
+      <p class="error" id="plain-error"></p>
+      <button class="btn danger block" type="submit" id="plain-btn">Export unencrypted</button>
+    </form>
+  `, (s) => {
+    s.querySelector('#plain-form').addEventListener('submit', async (ev) => {
+      ev.preventDefault();
+      const err = s.querySelector('#plain-error');
+      const btn = s.querySelector('#plain-btn');
+      btn.disabled = true;
+      err.textContent = '';
+      try {
+        await unlockVault(String(new FormData(ev.target).get('pw')), getRecord());
+        await deliverFile(`popauth-plain-${new Date().toISOString().slice(0, 10)}.txt`, buildLinksText(active(), buildOtpauth), 'text/plain');
+        closeLayer();
+      } catch (ex) {
+        err.textContent = ex.message;
+        btn.disabled = false;
+      }
+    });
+  });
+}
+
+async function deliverFile(name, text, mime) {
+  if (isNative && cap.Plugins?.Filesystem && cap.Plugins?.Share) {
+    const { Filesystem, Share } = cap.Plugins;
+    const res = await Filesystem.writeFile({ path: name, data: text, directory: 'CACHE', encoding: 'utf8' });
+    await Share.share({ title: 'PopAuth export', files: [res.uri], dialogTitle: 'Save your file' });
+    return;
+  }
+  const blob = new Blob([text], { type: mime });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  toast('File saved');
+}
+
+// ---------------------------------------------------------------- import
+function openImportSheet() {
+  openSheet(`
+    <h2>Import</h2>
+    <p class="sub">Bring your accounts in from another app.</p>
+    <button class="menu-item" data-act="google">${ICON.google}<span>Google Authenticator<small>Scan the export QR code</small></span></button>
+    <button class="menu-item" data-act="file">${ICON.file}<span>From a file<small>PopAuth backup, Aegis or 2FAS (unencrypted), text list of otpauth:// links</small></span></button>
+  `, actions({ google: openGoogleHelp, file: () => { closeLayer(); $('import-file').click(); } }));
+}
+
+function openGoogleHelp() {
+  openSheet(`
+    <h2>From Google Authenticator</h2>
+    <ol class="steps">
+      <li>Open Google Authenticator and tap the menu (⋮ or your profile picture).</li>
+      <li>Tap <b>Transfer accounts</b>, then <b>Export accounts</b>.</li>
+      <li>Choose the accounts. A QR code appears.</li>
+      <li>Scan it here. If there are several codes, scan them one after another.</li>
+    </ol>
+    <p class="sub">Google blocks screenshots of that screen, so scan it with a second device, or use the camera.</p>
+    <button class="btn primary block" data-act="scan">Scan the export QR code</button>
+  `, actions({ scan: startScan }));
+}
+
+$('import-file').addEventListener('change', async (ev) => {
+  const file = ev.target.files[0];
+  ev.target.value = '';
+  if (!file) return;
+  let text;
+  try {
+    text = await file.text();
+  } catch {
+    return toast('Could not read that file');
+  }
+  let parsed;
+  try {
+    parsed = parseImportFile(text);
+  } catch (ex) {
+    return toast(ex.message, 4200);
+  }
+  if (parsed.encrypted) return openBackupPassword(file.name, text);
+  const r = await addMany(parsed.entries);
+  toast(`${parsed.source}: ${summary(r, parsed.skipped)}`, 3500);
+});
+
+function openBackupPassword(fileName, text) {
+  openSheet(`
+    <h2>Import backup</h2>
+    <p class="sub">Enter the password you used when you exported <b>${esc(fileName)}</b>.</p>
+    <form id="import-form" autocomplete="off">
+      <label class="field"><span>Backup password</span><input name="p" type="password" required autocomplete="off"></label>
+      <p class="error" id="import-error"></p>
+      <button class="btn primary block" type="submit" id="import-btn">Import</button>
+    </form>
+  `, (s) => {
+    s.querySelector('#import-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const err = s.querySelector('#import-error');
+      const btn = s.querySelector('#import-btn');
+      err.textContent = '';
+      btn.disabled = true;
+      btn.textContent = 'Decrypting…';
+      try {
+        const incoming = await importBackup(text, String(new FormData(e.target).get('p')));
+        const r = await addMany(incoming);
+        closeLayer();
+        toast(summary(r), 3200);
+      } catch (ex) {
+        err.textContent = ex.message;
+        btn.disabled = false;
+        btn.textContent = 'Import';
+      }
+    });
+  });
+}
+
+// ---------------------------------------------------------------- trash
+function openTrash() {
+  const items = trashed().sort((a, b) => b.deleted - a.deleted);
+  openSheet(`
+    <h2>Trash</h2>
+    <p class="sub">Items are deleted for good after ${TRASH_DAYS} days.</p>
+    ${items.length ? items.map((e) => `<div class="trash-row" data-id="${esc(e.id)}">
+        <div class="meta"><div class="issuer"><span>${esc(e.issuer || e.account)}</span></div><div class="account">${esc(e.issuer ? e.account : '')}</div></div>
+        <button class="btn" data-act="restore">Restore</button>
+        <button class="btn danger" data-act="forget">Delete</button>
+      </div>`).join('') : '<p class="muted">The trash is empty.</p>'}
+    ${items.length ? '<button class="btn danger block" data-act="empty" style="margin-top:14px">Empty trash</button>' : ''}
+  `, (s) => {
+    s.onclick = async (ev) => {
+      const el = ev.target.closest('[data-act]');
+      if (!el) return;
+      const row = el.closest('.trash-row');
+      const entry = row && state.entries.find((x) => x.id === row.dataset.id);
+      if (el.dataset.act === 'restore' && entry) entry.deleted = 0;
+      else if (el.dataset.act === 'forget' && entry) state.entries = state.entries.filter((x) => x !== entry);
+      else if (el.dataset.act === 'empty') state.entries = state.entries.filter((x) => !x.deleted);
+      else return;
+      await persist();
+      renderList();
+      openTrash();
+    };
+  });
+}
+
+// ---------------------------------------------------------------- change password
+function openChangePassword() {
+  openSheet(`
+    <h2>Change password</h2>
+    <form id="pw-form" autocomplete="off">
+      <label class="field"><span>Current password</span><input name="cur" type="password" required autocomplete="current-password"></label>
+      <label class="field"><span>New password</span><input name="n1" type="password" minlength="8" required autocomplete="new-password"></label>
+      <label class="field"><span>Confirm new password</span><input name="n2" type="password" minlength="8" required autocomplete="new-password"></label>
+      <p class="error" id="pw-error"></p>
+      <button class="btn primary block" type="submit" id="pw-btn">Change password</button>
+    </form>
+  `, (s) => {
+    s.querySelector('#pw-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const err = s.querySelector('#pw-error');
+      const btn = s.querySelector('#pw-btn');
+      err.textContent = '';
+      if (f.get('n1') !== f.get('n2')) return (err.textContent = 'New passwords do not match.');
+      btn.disabled = true;
+      btn.textContent = 'Working…';
+      try {
+        await unlockVault(String(f.get('cur')), getRecord());
+        const { record, key } = await createVault(String(f.get('n1')), state.entries);
+        localStorage.setItem(VAULT_KEY, JSON.stringify(record));
+        Object.assign(state, { key, salt: record.salt, iter: record.iter });
+        if (settings.bio && Bio) {
+          try { await Bio.setCredentials({ username: 'vault', password: String(f.get('n1')), server: BIO_SERVER }); } catch {}
+        }
+        closeLayer();
+        toast('Password changed');
+      } catch (ex) {
+        err.textContent = ex.message;
+        btn.disabled = false;
+        btn.textContent = 'Change password';
+      }
+    });
+  });
+}
+
+// ---------------------------------------------------------------- auto-lock
+let hiddenAt = 0;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    if (!state.key) return;
+    hiddenAt = Date.now();
+    if (settings.autoLock === 0) lockNow();
+  } else if (state.key) {
+    if (hiddenAt && settings.autoLock > 0 && Date.now() - hiddenAt > settings.autoLock * 1000) lockNow();
+  } else if (!$('screen-lock').classList.contains('hidden') && settings.bio) {
+    tryBio();
+  }
+});
+
+boot();

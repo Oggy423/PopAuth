@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0c0814">
+<meta name="color-scheme" content="dark">
+<title>PopAuth</title>
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- First run: create the vault password -->
+<section id="screen-setup" class="screen hidden">
+  <div class="center-card">
+    <img class="logo" src="logo.svg" alt="" width="104" height="104">
+    <h1>Welcome to PopAuth</h1>
+    <p class="muted">Create a password. Your codes are encrypted on this device and only you can open them.</p>
+    <form id="form-setup" autocomplete="off">
+      <label class="field"><span>Password</span>
+        <input id="setup-pass" type="password" minlength="8" required placeholder="At least 8 characters" autocomplete="new-password">
+      </label>
+      <label class="field"><span>Confirm password</span>
+        <input id="setup-pass2" type="password" minlength="8" required placeholder="Type it again" autocomplete="new-password">
+      </label>
+      <p class="warn">There is no password reset. If you forget it, your codes cannot be recovered. Keep an encrypted backup.</p>
+      <p id="setup-error" class="error" role="alert"></p>
+      <button class="btn primary block" id="setup-btn" type="submit">Create vault</button>
+    </form>
+  </div>
+</section>
+
+<!-- Locked -->
+<section id="screen-lock" class="screen hidden">
+  <div class="center-card">
+    <img class="logo" src="logo.svg" alt="" width="104" height="104">
+    <h1>PopAuth</h1>
+    <p class="muted">Enter your password to unlock.</p>
+    <form id="form-lock" autocomplete="off">
+      <label class="field">
+        <input id="lock-pass" type="password" required placeholder="Password" autocomplete="current-password">
+      </label>
+      <p id="lock-error" class="error" role="alert"></p>
+      <button class="btn primary block" id="lock-btn" type="submit">Unlock</button>
+      <button class="btn block bio-btn hidden" id="bio-btn" type="button">
+        <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11c0 3-.5 5-2 8"/><path d="M8.5 21c1.5-2.5 2-5 2-7.5a1.5 1.5 0 013 0c0 3-.5 6-2 9"/><path d="M5 18c.7-2 1-4 1-6a6 6 0 0112 0c0 1.5-.1 3-.5 4.5"/><path d="M3 12a9 9 0 0118 0"/></svg>
+        Unlock with fingerprint
+      </button>
+    </form>
+  </div>
+</section>
+
+<!-- Main -->
+<section id="screen-main" class="screen hidden">
+  <header class="topbar">
+    <h1 class="brand"><img src="logo.svg" alt="" width="34" height="34"><span>PopAuth</span></h1>
+    <div class="spacer"></div>
+    <button class="icon-btn" id="btn-search" aria-label="Search">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+    </button>
+    <button class="icon-btn" id="btn-menu" aria-label="Menu">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><circle cx="12" cy="5" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="12" cy="19" r="1.8"/></svg>
+    </button>
+  </header>
+
+  <div id="searchbar" class="searchbar hidden">
+    <input id="search" type="search" placeholder="Search accounts" autocomplete="off">
+  </div>
+  <div id="chips" class="chips hidden"></div>
+
+  <div id="backup-banner" class="banner hidden">
+    <span>Back up your codes so you never get locked out.</span>
+    <button class="link" id="banner-backup">Export</button>
+  </div>
+
+  <main id="list" class="list" aria-live="off"></main>
+
+  <div id="empty" class="empty hidden">
+    <img class="empty-logo" src="logo.svg" alt="" width="96" height="96">
+    <h2>No codes yet</h2>
+    <p class="muted">Tap + to scan a QR code, type a setup key, or import from Google Authenticator, Aegis or 2FAS.</p>
+  </div>
+
+  <button class="fab" id="btn-add" aria-label="Add account">
+    <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+</section>
+
+<!-- Bottom sheet -->
+<div id="backdrop" class="backdrop hidden"></div>
+<div id="sheet" class="sheet hidden" role="dialog" aria-modal="true"></div>
+
+<!-- QR scanner -->
+<div id="scanner" class="scanner hidden">
+  <video id="scan-video" playsinline muted></video>
+  <canvas id="scan-canvas" class="hidden"></canvas>
+  <div class="scan-frame"></div>
+  <div class="scan-bar">
+    <button class="btn ghost" id="scan-close">Cancel</button>
+    <label class="btn ghost">Choose image<input id="scan-file" type="file" accept="image/*" hidden></label>
+  </div>
+  <p id="scan-hint" class="scan-hint">Point the camera at the QR code</p>
+</div>
+
+<div id="toast" class="toast" role="status"></div>
+<input id="import-file" type="file" hidden>
+
+<script src="vendor/jsQR.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,9 @@
+{
+  "appId": "com.popauth.app",
+  "appName": "PopAuth",
+  "webDir": "www",
+  "backgroundColor": "#0c0814",
+  "server": {
+    "androidScheme": "https"
+  }
+}
