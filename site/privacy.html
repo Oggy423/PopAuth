@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Privacy Policy — PopAuth</title>
+    <style>
+        :root { --p: #7C3AED; --bg: #0C0814; --fg: #F9FAFB; }
+        body { background: var(--bg); color: var(--fg); font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 4rem 2rem; display: flex; flex-direction: column; align-items: center; }
+        .content { max-width: 700px; text-align: left; line-height: 1.7; }
+        h1 { color: #A78BFA; }
+        h2 { color: #A78BFA; margin-top: 2rem; }
+        p, li { color: #9CA3AF; }
+        a { color: #A78BFA; text-decoration: none; }
+        a:hover { text-decoration: underline; }
+        .back { display: inline-block; margin-bottom: 2rem; color: #A78BFA; }
+    </style>
+</head>
+<body>
+    <div class="content">
+        <a href="index.html" class="back">&larr; Back to PopAuth</a>
+        <h1>Privacy Policy</h1>
+        <p>Last updated: December 2026</p>
+
+        <h2>Overview</h2>
+        <p>PopAuth is designed with privacy at its core. Your 2FA secrets and vaults are encrypted client-side using robust cryptography (AES-GCM and PBKDF2) before they ever leave your device or touch any server.</p>
+
+        <h2>Data We Collect</h2>
+        <p>If you choose to use optional cloud synchronization, we store:</p>
+        <ul>
+            <li><strong>Email Address:</strong> Used solely to send verification codes for login.</li>
+            <li><strong>Encrypted Vault Data:</strong> End-to-end encrypted ciphertext blobs that can only be decrypted by your master password or recovery code. Our servers cannot read your 2FA accounts.</li>
+        </ul>
+
+        <h2>Data Sharing</h2>
+        <p>We do not sell, trade, or rent your personal information to third parties. Your vault data is strictly private.</p>
+
+        <h2>Contact</h2>
+        <p>For questions regarding privacy, please visit our <a href="https://github.com/Oggy423/PopAuth">GitHub repository</a>.</p>
+    </div>
+</body>
+</html>

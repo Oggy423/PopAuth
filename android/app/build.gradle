@@ -9,7 +9,7 @@ android {
         targetSdkVersion rootProject.ext.targetSdkVersion
         // Every CI build gets a higher number than the last, so Android always accepts it as an update
         versionCode 100 + (System.getenv("GITHUB_RUN_NUMBER") ?: "1").toInteger()
-        versionName "0.3.0"
+        versionName "2.0.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.
