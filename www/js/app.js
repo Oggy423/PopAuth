@@ -1,10 +1,11 @@
 import { totp, secondsRemaining, parseOtpauth, buildOtpauth, clearKeyCache } from './totp.js';
 import { normalizeSecret, isValidBase32 } from './base32.js';
-import { createVault, unlockVault, saveVault, exportBackup, importBackup, newId } from './vault.js';
+import { exportBackup, importBackup, newId, createVaultV2, unlockAny, unlockVaultV2, unlockWithRecovery, saveVaultV2, setPasswordV2, newRecoveryV2, reopenV2 } from './vault.js';
+import { api, getAccount, setAccount, clearAccount } from './api.js';
+import { GOOGLE_CLIENT_ID } from './config.js';
 import { parseImportFile, parseGoogleMigration, isGoogleMigration, normalizeEntry, buildLinksText } from './importers.js';
 import { loadIcons, iconFor } from './icons.js';
 import qrcode from '../vendor/qrcode.mjs';
-import { buildMigrationUri } from './importers.js';
 
 const $ = (id) => document.getElementById(id);
 const VAULT_KEY = 'popauth.vault';
@@ -13,15 +14,11 @@ const FAILS_KEY = 'popauth.fails';
 const BIO_SERVER = 'com.popauth.app';
 const TRASH_DAYS = 30;
 const APP_VERSION = '2.0.0';
-
-import API from './api.js';
-import CONFIG from './config.js';
-
-let signedInEmail = '';
+const REV_KEY = 'popauth.rev';
 
 // ---------------------------------------------------------------- state
-const DEFAULTS = { autoLock: 60, lastBackup: 0, sort: 'az', hideCodes: false, bio: false, timeCorrection: 0 };
-const state = { entries: [], key: null, salt: null, iter: null, filter: '', tag: '' };
+const DEFAULTS = { autoLock: 60, lastBackup: 0, sort: 'az', hideCodes: false, bio: false };
+const state = { entries: [], session: null, upgrade: null, filter: '', tag: '' };
 const revealed = new Map(); // entry id -> time until which its code is shown (hide-codes mode)
 function loadSettings() {
   try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; } catch { return { ...DEFAULTS }; }
@@ -34,8 +31,9 @@ function getRecord() {
   try { return JSON.parse(localStorage.getItem(VAULT_KEY) || 'null'); } catch { return null; }
 }
 async function persist() {
-  const rec = await saveVault(state.key, state.salt, state.iter, state.entries);
+  const rec = await saveVaultV2(state.session, state.entries);
   localStorage.setItem(VAULT_KEY, JSON.stringify(rec));
+  queueSync();
 }
 const active = () => state.entries.filter((e) => !e.deleted);
 const trashed = () => state.entries.filter((e) => e.deleted);
@@ -72,7 +70,7 @@ function toast(msg, ms = 2000) {
 }
 
 function show(screen) {
-  for (const id of ['screen-setup', 'screen-lock', 'screen-main']) $(id).classList.toggle('hidden', id !== screen);
+  for (const id of ['screen-setup', 'screen-lock', 'screen-main', 'screen-account', 'screen-recovery']) $(id).classList.toggle('hidden', id !== screen);
 }
 
 async function copyText(text) {
@@ -224,15 +222,29 @@ async function showLock() {
 }
 
 async function unlockWith(password) {
-  const res = await unlockVault(password, getRecord());
+  const res = await unlockAny(password, getRecord());
   clearFails();
-  Object.assign(state, { entries: prepareEntries(res.entries), key: res.key, salt: res.salt, iter: res.iter });
+  Object.assign(state, { entries: prepareEntries(res.entries), session: res.session, upgrade: res.upgraded || null });
+  afterUnlock();
+}
+
+// Everything that has to happen between a correct password and the code list
+function afterUnlock() {
+  if (state.upgrade) {
+    // Old (v1) vault: show the new recovery code first. The upgraded copy is only stored once it was seen.
+    return showRecovery(state.upgrade.recoveryCode, async () => {
+      localStorage.setItem(VAULT_KEY, JSON.stringify(state.upgrade.record));
+      state.upgrade = null;
+      afterUnlock();
+    });
+  }
+  if (!getAccount()?.token) return showAccount({ legacy: true, onDone: afterAccount });
   enterMain();
 }
 
 let bioBusy = false;
 async function tryBio() {
-  if (bioBusy || !Bio || state.key) return;
+  if (bioBusy || !Bio || state.session) return;
   bioBusy = true;
   try {
     await Bio.verifyIdentity({ reason: 'Unlock PopAuth', title: 'Unlock PopAuth', subtitle: '', description: '', negativeButtonText: 'Use password', useFallback: false, maxAttempts: 3 });
@@ -249,65 +261,37 @@ $('bio-btn').addEventListener('click', tryBio);
 function boot() {
   clearKeyCache();
   loadIcons();
-  if (getRecord()) {
-    const recCode = localStorage.getItem('popauth.recoveryCode');
-    if (recCode) {
-      showRecoveryScreen();
-    } else {
-      showLockScreen();
-    }
-  } else {
-    showRecoveryScreen();
-  }
+  if (getRecord()) showLock();
+  else if (getAccount()?.token) pullOrSetup();
+  else showAccount({ legacy: false, onDone: afterAccount });
 }
 
 $('form-setup').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const email = $('setup-email').value.trim();
+  const p1 = $('setup-pass').value;
+  const p2 = $('setup-pass2').value;
   const err = $('setup-error');
   err.textContent = '';
-  if (!email) return (err.textContent = 'Email is required.');
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return (err.textContent = 'Enter a valid email.');
+  if (p1.length < 8) return (err.textContent = 'Use at least 8 characters.');
+  if (p1 !== p2) return (err.textContent = 'Passwords do not match.');
   const btn = $('setup-btn');
   btn.disabled = true;
-  btn.textContent = 'Sending code…';
+  btn.textContent = 'Creating…';
   try {
-    const { code } = await API.requestCode(email);
-    // In dev mode we just show the code, in production we send it via email
-    if (process.env.NETLIFY_DEV === '1' || process.env.NODE_ENV === 'development') {
-      err.textContent = 'Login code: ' + code;
-    }
-    signedInEmail = email;
-    // Show the recovery code screen
-    showRecoveryScreen();
+    const made = await createVaultV2(p1, []);
+    Object.assign(state, { entries: [], session: made.session });
+    $('setup-pass').value = $('setup-pass2').value = '';
+    showRecovery(made.recoveryCode, async () => {
+      localStorage.setItem(VAULT_KEY, JSON.stringify(made.record));
+      enterMain();
+    });
   } catch (ex) {
-    err.textContent = 'Could not send login code: ' + ex.message;
+    err.textContent = 'Could not create the vault: ' + ex.message;
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Send login code';
+    btn.textContent = 'Create vault';
   }
 });
-
-function showRecoveryScreen() {
-  openSheet(`
-    <h2>Recovery code</h2>
-    <p class="sub">Your recovery code will let you unlock your vault if you forget your password.</p>
-    <p class="muted">This code is shown only once. Write it down and keep it safe.</p>
-    <div id="recovery-code" class="recovery-code"></div>
-    <button class="btn primary block" id="recovery-continue">I've saved it</button>
-  `, (s) => {
-    s.querySelector('#recovery-continue').addEventListener('click', async () => {
-      const code = $('recovery-code').value.trim();
-      if (code) {
-        localStorage.setItem('popauth.recoveryCode', code);
-        // In a real app, we'd verify this with the server
-        showLockScreen();
-      } else {
-        toast('Enter the recovery code shown once in the app');
-      }
-    });
-  });
-}
 
 $('form-lock').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -334,7 +318,7 @@ $('form-lock').addEventListener('submit', async (e) => {
 function lockNow() {
   closeLayer();
   stopScan();
-  Object.assign(state, { entries: [], key: null, salt: null, iter: null, filter: '', tag: '' });
+  Object.assign(state, { entries: [], session: null, upgrade: null, filter: '', tag: '' });
   revealed.clear();
   $('list').innerHTML = '';
   $('search').value = '';
@@ -416,8 +400,8 @@ function renderList() {
 
 const CIRC = 2 * Math.PI * 15;
 async function tick(force) {
-  if (!state.key) return;
-  const now = Date.now() + (settings.timeCorrection || 0) * 1000;
+  if (!state.session) return;
+  const now = Date.now();
   for (const card of $('list').children) {
     const entry = state.entries.find((e) => e.id === card.dataset.id);
     if (!entry) continue;
@@ -810,13 +794,8 @@ function openMainMenu() {
 // ---------------------------------------------------------------- settings
 const LOCK_OPTIONS = [[0, 'Immediately'], [30, 'After 30 seconds'], [60, 'After 1 minute'], [300, 'After 5 minutes'], [900, 'After 15 minutes'], [-1, 'Never']];
 const SORT_OPTIONS = [['az', 'A to Z'], ['new', 'Newest first'], ['old', 'Oldest first']];
-const CORRECTION_OPTIONS = [[0, 'Off (normal)']];
-for (const ms of [-30, -15, -10, -5, -1, 1, 5, 10, 15, 30]) {
-  CORRECTION_OPTIONS.push([String(ms), ms > 0 ? `+${ms}s` : `${ms}s`]);
-}
 const lockLabel = () => (LOCK_OPTIONS.find((o) => o[0] === settings.autoLock) || LOCK_OPTIONS[2])[1];
 const sortLabel = () => (SORT_OPTIONS.find((o) => o[0] === settings.sort) || SORT_OPTIONS[0])[1];
-const correctionLabel = () => (CORRECTION_OPTIONS.find((o) => o[0] === String(settings.timeCorrection)) || CORRECTION_OPTIONS[0])[1];
 
 async function openSettings() {
   const canBio = await bioAvailable();
@@ -825,15 +804,14 @@ async function openSettings() {
     <p class="sub">PopAuth ${APP_VERSION}</p>
     <button class="menu-item" data-act="autolock">${ICON.timer}<span>Auto-lock<small>${lockLabel()}</small></span></button>
     <button class="menu-item" data-act="sort">${ICON.sort}<span>Sort order<small>${sortLabel()}. Pinned accounts stay on top</small></span></button>
-    <button class="menu-item" data-act="correction">${ICON.timer}<span>Time correction<small>${correctionLabel()}</small></span></button>
     <button class="menu-item" data-act="hide">${ICON.eye}<span>Hide codes<small>Tap a card to reveal its code for 10 seconds</small></span><div class="switch ${settings.hideCodes ? 'on' : ''}"></div></button>
     ${canBio ? `<button class="menu-item" data-act="bio">${ICON.finger}<span>Fingerprint unlock<small>Unlock with your fingerprint instead of typing the password</small></span><div class="switch ${settings.bio ? 'on' : ''}"></div></button>` : ''}
+    <button class="menu-item" data-act="account">${ICON.google}<span>Account<small>${esc(getAccount()?.email || 'Sign in')}</small></span></button>
     <button class="menu-item" data-act="password">${ICON.pass}<span>Change password</span></button>
     <button class="menu-item" data-act="about">${ICON.info}<span>About PopAuth</span></button>
   `, actions({
     autolock: openAutoLock,
     sort: openSortSheet,
-    correction: openTimeCorrection,
     hide: () => {
       settings.hideCodes = !settings.hideCodes;
       saveSettings();
@@ -842,18 +820,10 @@ async function openSettings() {
       openSettings();
     },
     bio: () => (settings.bio ? disableBio() : openEnableBio()),
+    account: openAccount,
     password: openChangePassword,
     about: openAbout,
   }));
-}
-
-function openTimeCorrection() {
-  pickSheet('Time correction', 'Adjust how many seconds your code is offset by.', CORRECTION_OPTIONS, String(settings.timeCorrection), (v) => {
-    settings.timeCorrection = parseInt(v, 10);
-    saveSettings();
-    renderList();
-    openSettings();
-  });
 }
 
 function pickSheet(title, sub, options, current, onPick) {
@@ -882,7 +852,7 @@ function openSortSheet() {
 function openAbout() {
   openSheet(`
     <h2>PopAuth ${APP_VERSION}</h2>
-    <p class="sub">Free, open-source two-factor authenticator. Your codes are encrypted on this device with AES-256 and never leave it. PopAuth has no accounts, no tracking and no ads.</p>
+    <p class="sub">Free, open-source two-factor authenticator. Your codes are encrypted with AES-256 on this phone before they sync to your account, so only you can read them. No tracking, no ads.</p>
     <p class="sub">Brand icons come from the Simple Icons project (CC0). Logos belong to their owners.</p>
     <p class="sub">github.com/Oggy423/PopAuth</p>
     <button class="btn block" data-act="back">Back</button>
@@ -909,7 +879,7 @@ function openEnableBio() {
       btn.disabled = true;
       btn.textContent = 'Checking…';
       try {
-        await unlockVault(pw, getRecord());
+        await unlockVaultV2(pw, getRecord());
         await Bio.verifyIdentity({ reason: 'Confirm your fingerprint', title: 'Turn on fingerprint unlock', subtitle: '', description: '', negativeButtonText: 'Cancel', useFallback: false, maxAttempts: 3 });
         await Bio.setCredentials({ username: 'vault', password: pw, server: BIO_SERVER });
         settings.bio = true;
@@ -942,30 +912,8 @@ function openExportSheet() {
     <h2>Export</h2>
     <p class="sub">Choose a format.</p>
     <button class="menu-item" data-act="enc">${ICON.lock}<span>Encrypted backup (recommended)<small>Protected with a password. Restores everything, including tags and pins.</small></span></button>
-    <button class="menu-item" data-act="plain">${ICON.file}<span>Plain text list (not encrypted)<small>One otpauth:// link per line, to move to another app</small></span></button>
-    <button class="menu-item" data-act="migration">${ICON.qr}<span>Export for Google Authenticator<small>otpauth-migration QR code that Google Authenticator can import</small></span></button>
-  `, actions({ enc: openEncryptedExport, plain: openPlainExport, migration: openMigrationExport }));
-}
-
-function openMigrationExport() {
-  openSheet(`
-    <h2>Export for Google Authenticator</h2>
-    <p class="sub">Scan this QR code in Google Authenticator's transfer feature to bring your accounts over. TOTP accounts only; HOTP is not supported in migration codes.</p>
-    <p class="muted">Keep the QR private: it contains every secret key. Scan it on a trusted device.</p>
-    <div class="qrbox" id="migration-qr"></div>
-    <div class="row"><button class="btn primary" data-act="done">Done</button></div>
-  `, (s) => {
-    const totpOnly = active().filter((e) => !e.type || e.type !== 'hotp');
-    if (!totpOnly.length) {
-      s.querySelector('#migration-qr').innerHTML = '<p class="muted">No TOTP accounts to export.</p>';
-    } else {
-      const qr = qrcode(0, 'M');
-      qr.addData(buildMigrationUri(totpOnly));
-      qr.make();
-      s.querySelector('#migration-qr').innerHTML = qr.createSvgTag({ cellSize: 3, margin: 0, scalable: true });
-    }
-    s.querySelector('[data-act="done"]').onclick = closeLayer;
-  });
+    <button class="menu-item danger" data-act="plain">${ICON.file}<span>Plain text list (not encrypted)<small>One otpauth:// link per line, to move to another app</small></span></button>
+  `, actions({ enc: openEncryptedExport, plain: openPlainExport }));
 }
 
 function openEncryptedExport() {
@@ -1020,7 +968,7 @@ function openPlainExport() {
       btn.disabled = true;
       err.textContent = '';
       try {
-        await unlockVault(String(new FormData(ev.target).get('pw')), getRecord());
+        await unlockVaultV2(String(new FormData(ev.target).get('pw')), getRecord());
         await deliverFile(`popauth-plain-${new Date().toISOString().slice(0, 10)}.txt`, buildLinksText(active(), buildOtpauth), 'text/plain');
         closeLayer();
       } catch (ex) {
@@ -1230,10 +1178,11 @@ function openChangePassword() {
       btn.disabled = true;
       btn.textContent = 'Working…';
       try {
-        await unlockVault(String(f.get('cur')), getRecord());
-        const { record, key } = await createVault(String(f.get('n1')), state.entries);
+        await unlockVaultV2(String(f.get('cur')), getRecord());
+        const { record, session } = await setPasswordV2(state.session, String(f.get('n1')), state.entries);
         localStorage.setItem(VAULT_KEY, JSON.stringify(record));
-        Object.assign(state, { key, salt: record.salt, iter: record.iter });
+        state.session = session;
+        queueSync();
         if (settings.bio && Bio) {
           try { await Bio.setCredentials({ username: 'vault', password: String(f.get('n1')), server: BIO_SERVER }); } catch {}
         }
@@ -1252,14 +1201,333 @@ function openChangePassword() {
 let hiddenAt = 0;
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) {
-    if (!state.key) return;
+    if (!state.session) return;
     hiddenAt = Date.now();
     if (settings.autoLock === 0) lockNow();
-  } else if (state.key) {
+  } else if (state.session) {
+    queueSync();
     if (hiddenAt && settings.autoLock > 0 && Date.now() - hiddenAt > settings.autoLock * 1000) lockNow();
   } else if (!$('screen-lock').classList.contains('hidden') && settings.bio) {
     tryBio();
   }
 });
+
+// ---------------------------------------------------------------- account (email code or Google) + recovery code
+let accCtx = null;
+let accEmail = '';
+const googlePlugin = () => (isNative ? cap.Plugins?.PopGoogle : null);
+
+function showAccount({ legacy, onDone, notice = '' }) {
+  accCtx = { legacy, onDone };
+  show('screen-account');
+  $('form-email').classList.remove('hidden');
+  $('form-code').classList.add('hidden');
+  $('email-error').textContent = notice;
+  $('code-error').textContent = '';
+  $('acc-offline').classList.add('hidden');
+  $('acc-title').textContent = legacy ? 'One more step' : 'Welcome to PopAuth';
+  $('acc-sub').textContent = legacy
+    ? 'PopAuth now has an account so your codes can be restored on a new phone. Your codes stay end-to-end encrypted. Sign in or create an account with your email.'
+    : 'Sign in or create your account with your email. We send you a 6-digit code, there is no account password to remember.';
+  $('google-btn').classList.toggle('hidden', !(GOOGLE_CLIENT_ID && googlePlugin()));
+  setTimeout(() => $('acc-email').focus(), 50);
+}
+
+function offerOffline(err) {
+  // Only people who already have codes on this phone may skip when there is no connection, so they are never locked out
+  if (err.offline && accCtx?.legacy && state.session) {
+    const b = $('acc-offline');
+    b.classList.remove('hidden');
+    b.onclick = () => enterMain();
+  }
+}
+
+async function sendCode() {
+  const err = $('email-error');
+  err.textContent = '';
+  accEmail = $('acc-email').value.trim();
+  const btn = $('email-btn');
+  btn.disabled = true;
+  btn.textContent = 'Sending…';
+  try {
+    await api.requestCode(accEmail);
+    $('form-email').classList.add('hidden');
+    $('form-code').classList.remove('hidden');
+    $('code-label').textContent = `6-digit code sent to ${accEmail}`;
+    $('acc-code').value = '';
+    $('code-error').textContent = '';
+    setTimeout(() => $('acc-code').focus(), 50);
+  } catch (ex) {
+    err.textContent = ex.message;
+    offerOffline(ex);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Continue with email';
+  }
+}
+$('form-email').addEventListener('submit', (e) => { e.preventDefault(); sendCode(); });
+$('code-back').addEventListener('click', () => showAccount(accCtx));
+$('code-resend').addEventListener('click', async () => {
+  const err = $('code-error');
+  try {
+    await api.requestCode(accEmail);
+    err.textContent = '';
+    toast('New code sent');
+  } catch (ex) {
+    err.textContent = ex.message;
+  }
+});
+
+async function finishLogin(res) {
+  setAccount({ email: res.email || accEmail, token: res.token });
+  let rev = 0;
+  try { rev = (await api.me()).rev || 0; } catch {}
+  localStorage.setItem(REV_KEY, String(rev));
+  accCtx.onDone({ hasVault: res.hasVault, rev });
+}
+
+$('form-code').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const err = $('code-error');
+  const btn = $('code-btn');
+  err.textContent = '';
+  btn.disabled = true;
+  btn.textContent = 'Checking…';
+  try {
+    await finishLogin(await api.verify(accEmail, $('acc-code').value));
+  } catch (ex) {
+    err.textContent = ex.message;
+    offerOffline(ex);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Verify';
+  }
+});
+
+$('google-btn').addEventListener('click', async () => {
+  const err = $('email-error');
+  err.textContent = '';
+  try {
+    const { idToken } = await googlePlugin().signIn({ clientId: GOOGLE_CLIENT_ID });
+    const res = await api.google(idToken);
+    accEmail = res.email || '';
+    await finishLogin(res);
+  } catch (ex) {
+    err.textContent = ex.message && !/cancel/i.test(ex.message) ? ex.message : '';
+    offerOffline(ex);
+  }
+});
+
+// What happens right after sign-in
+async function afterAccount({ hasVault }) {
+  if (!state.session) return hasVault ? pullOrSetup() : show('screen-setup'); // fresh phone: take the cloud vault, or make a new one
+  if (hasVault) {
+    // This phone has codes and the account already has a cloud vault
+    const useCloud = confirm('This account already has codes saved online.\n\nOK = replace the codes on this phone with the online copy.\nCancel = keep this phone\'s codes and replace the online copy.');
+    if (useCloud) {
+      try {
+        const r = await api.getVault();
+        localStorage.setItem('popauth.vault.bak', localStorage.getItem(VAULT_KEY) || '');
+        localStorage.setItem(VAULT_KEY, JSON.stringify(r.record));
+        localStorage.setItem(REV_KEY, String(r.rev));
+        lockNow();
+        return;
+      } catch (ex) {
+        toast(ex.message);
+      }
+    }
+  }
+  enterMain();
+}
+
+async function pullOrSetup() {
+  try {
+    const r = await api.getVault();
+    localStorage.setItem(VAULT_KEY, JSON.stringify(r.record));
+    localStorage.setItem(REV_KEY, String(r.rev));
+    showLock();
+  } catch (ex) {
+    if (ex.status === 404) return show('screen-setup');
+    if (ex.status === 401) { clearAccount(); return showAccount({ legacy: false, onDone: afterAccount, notice: 'Please sign in again' }); }
+    showAccount({ legacy: false, onDone: afterAccount, notice: ex.message });
+  }
+}
+
+let recoveryDone = null;
+function showRecovery(code, onDone) {
+  show('screen-recovery');
+  recoveryDone = onDone;
+  $('rec-code').textContent = code;
+  $('rec-ok').checked = false;
+  $('rec-done').disabled = true;
+}
+$('rec-ok').addEventListener('change', () => { $('rec-done').disabled = !$('rec-ok').checked; });
+$('rec-copy').addEventListener('click', async () => { await copyText($('rec-code').textContent); toast('Copied. Paste it somewhere safe'); });
+$('rec-share').addEventListener('click', () => deliverFile('popauth-recovery-code.txt', `PopAuth recovery code\n\n${$('rec-code').textContent}\n\nKeep this private. Anyone with it and your encrypted data can open your codes.\n`, 'text/plain').catch(() => {}));
+$('rec-done').addEventListener('click', async () => {
+  const fn = recoveryDone;
+  recoveryDone = null;
+  if (fn) await fn();
+});
+
+// ---------------------------------------------------------------- forgot password (recovery code)
+$('forgot-btn').addEventListener('click', () => {
+  const rec = getRecord();
+  if (rec?.v !== 2) {
+    return openSheet(`<h2>Forgot password?</h2><p class="sub">Your vault is from an older version and has no recovery code yet. It gets one the first time you unlock it. Without the password, restore from an encrypted backup instead.</p>`);
+  }
+  openSheet(`
+    <h2>Reset with recovery code</h2>
+    <p class="sub">Enter the recovery code you saved when you made your account, then choose a new password. Your codes stay as they are.</p>
+    <form id="rec-form" autocomplete="off">
+      <label class="field"><span>Recovery code</span><input name="code" class="mono" required autocapitalize="characters" autocomplete="off" placeholder="XXXX-XXXX-XXXX-…"></label>
+      <label class="field"><span>New password</span><input name="n1" type="password" minlength="8" required autocomplete="new-password"></label>
+      <label class="field"><span>Confirm new password</span><input name="n2" type="password" minlength="8" required autocomplete="new-password"></label>
+      <p class="error" id="rec-error"></p>
+      <button class="btn primary block" type="submit" id="rec-go">Reset password</button>
+    </form>
+  `, (sh) => {
+    sh.querySelector('#rec-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const err = sh.querySelector('#rec-error');
+      const btn = sh.querySelector('#rec-go');
+      err.textContent = '';
+      if (f.get('n1') !== f.get('n2')) return (err.textContent = 'New passwords do not match.');
+      btn.disabled = true;
+      btn.textContent = 'Working…';
+      try {
+        const opened = await unlockWithRecovery(String(f.get('code')), rec);
+        const { record, session } = await setPasswordV2(opened.session, String(f.get('n1')), opened.entries);
+        localStorage.setItem(VAULT_KEY, JSON.stringify(record));
+        if (settings.bio && Bio) {
+          try { await Bio.setCredentials({ username: 'vault', password: String(f.get('n1')), server: BIO_SERVER }); } catch {}
+        }
+        clearFails();
+        Object.assign(state, { entries: prepareEntries(opened.entries), session, upgrade: null });
+        closeLayer();
+        toast('Password reset');
+        afterUnlock();
+      } catch (ex) {
+        err.textContent = ex.message;
+        btn.disabled = false;
+        btn.textContent = 'Reset password';
+      }
+    });
+  });
+});
+
+// ---------------------------------------------------------------- sync of the encrypted vault
+let syncing = false;
+let syncAgain = false;
+const SYNCED_KEY = 'popauth.synced';
+
+function queueSync() {
+  if (!getAccount()?.token || !state.session) return;
+  if (syncing) { syncAgain = true; return; }
+  syncNow();
+}
+
+async function syncNow() {
+  syncing = true;
+  try {
+    for (let i = 0; i < 5; i++) {
+      syncAgain = false;
+      if (!state.session) break;
+      try {
+        const r = await api.putVault(getRecord(), Number(localStorage.getItem(REV_KEY) || 0));
+        localStorage.setItem(REV_KEY, String(r.rev));
+        localStorage.setItem(SYNCED_KEY, String(Date.now()));
+      } catch (ex) {
+        if (ex.status === 409 && ex.data?.record) {
+          try {
+            await mergeRemote(ex.data.record, ex.data.rev);
+          } catch {
+            break; // the person chose to stop syncing for now
+          }
+          syncAgain = true;
+        } else if (ex.status === 401) {
+          clearAccount();
+          toast('Please sign in again next time you open PopAuth', 3500);
+          break;
+        } else break; // offline etc: we try again on the next change or when the app comes back
+      }
+      if (!syncAgain) break;
+    }
+  } finally {
+    syncing = false;
+  }
+}
+
+// Another device changed the vault: add what it has and we do not, then try again
+async function mergeRemote(remote, rev) {
+  try {
+    const res = await reopenV2(state.session, remote);
+    const have = new Set(state.entries.map((e) => e.id));
+    state.entries = [...state.entries, ...prepareEntries(res.entries).filter((e) => !have.has(e.id))];
+    state.session = res.session; // takes over a password change made on the other device
+    localStorage.setItem(VAULT_KEY, JSON.stringify(await saveVaultV2(state.session, state.entries)));
+    localStorage.setItem(REV_KEY, String(rev));
+    if (!$('screen-main').classList.contains('hidden')) renderList();
+  } catch {
+    // The online copy belongs to a different vault (made on another phone before they were linked)
+    if (confirm('The online copy of your codes is a different vault from the one on this phone.\n\nOK = replace the online copy with this phone\'s codes.\nCancel = stop syncing for now.')) {
+      localStorage.setItem(REV_KEY, String(rev));
+    } else {
+      syncAgain = false;
+      throw Object.assign(new Error('stopped'), { stop: true });
+    }
+  }
+}
+
+window.addEventListener('online', queueSync);
+
+// ---------------------------------------------------------------- account sheet
+function openAccount() {
+  const acc = getAccount();
+  const last = Number(localStorage.getItem(SYNCED_KEY) || 0);
+  openSheet(`
+    <h2>Account</h2>
+    <p class="sub">${esc(acc?.email || 'Not signed in')}</p>
+    <p class="sub">${last ? 'Last synced ' + esc(new Date(last).toLocaleString()) : 'Not synced yet'}. Your codes are encrypted on this phone before they are uploaded. We can not read them.</p>
+    <button class="menu-item" data-act="sync">${ICON.restore}<span>Sync now</span></button>
+    <button class="menu-item" data-act="recovery">${ICON.key}<span>New recovery code<small>The old code stops working</small></span></button>
+    <button class="menu-item" data-act="out">${ICON.lock}<span>Sign out<small>Locks the app. Sign in again to keep syncing</small></span></button>
+    <button class="menu-item danger" data-act="del">${ICON.trash}<span>Delete account<small>Removes the online copy. Codes on this phone stay</small></span></button>
+  `, actions({
+    sync: async () => { await syncNow(); openAccount(); },
+    recovery: async () => {
+      const made = await newRecoveryV2(state.session, state.entries);
+      closeLayer();
+      showRecovery(made.recoveryCode, async () => {
+        state.session = made.session;
+        localStorage.setItem(VAULT_KEY, JSON.stringify(made.record));
+        queueSync();
+        enterMain();
+      });
+    },
+    out: async () => {
+      try { await api.logout(); } catch {}
+      clearAccount();
+      lockNow();
+    },
+    del: () => openSheet(`
+      <h2>Delete your account?</h2>
+      <p class="sub">The online copy of your codes and your email are removed for good. The codes on this phone stay, and you will sign in again to keep using PopAuth.</p>
+      <div class="row"><button class="btn" data-act="no">Cancel</button><button class="btn danger" data-act="yes">Delete</button></div>
+    `, actions({
+      no: openAccount,
+      yes: async () => {
+        try {
+          await api.deleteAccount();
+          clearAccount();
+          localStorage.removeItem(REV_KEY);
+          lockNow();
+          toast('Account deleted');
+        } catch (ex) { toast(ex.message); }
+      },
+    })),
+  }));
+}
 
 boot();

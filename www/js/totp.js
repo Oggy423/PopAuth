@@ -51,7 +51,7 @@ export function secondsRemaining(period = 30, time = Date.now()) {
   return period - (Math.floor(time / 1000) % period);
 }
 
-// Parse an otpauth://totp or otpauth://hotp URI
+// Parse an otpauth://totp/Issuer:account?secret=...&issuer=... URI
 export function parseOtpauth(uri) {
   let url;
   try {
@@ -60,7 +60,7 @@ export function parseOtpauth(uri) {
     throw new Error('Not a valid otpauth link');
   }
   if (url.protocol !== 'otpauth:') throw new Error('Not an otpauth link');
-  if (url.hostname !== 'totp' && url.hostname !== 'hotp') throw new Error('Only TOTP and HOTP codes are supported');
+  if (url.hostname !== 'totp') throw new Error('Only time-based (TOTP) codes are supported');
 
   const label = decodeURIComponent(url.pathname.replace(/^\//, ''));
   let issuer = url.searchParams.get('issuer') || '';
@@ -79,19 +79,11 @@ export function parseOtpauth(uri) {
   const algorithm = (url.searchParams.get('algorithm') || 'SHA1').toUpperCase();
   if (!HASHES[algorithm]) throw new Error('Unsupported algorithm: ' + algorithm);
   const digits = parseInt(url.searchParams.get('digits') || '6', 10);
+  const period = parseInt(url.searchParams.get('period') || '30', 10);
   if (![6, 7, 8].includes(digits)) throw new Error('Unsupported digit count');
-  const counter = parseInt(url.searchParams.get('counter') || '0', 10);
+  if (!(period > 0 && period <= 300)) throw new Error('Unsupported period');
 
-  return {
-    issuer,
-    account,
-    secret,
-    algorithm,
-    digits,
-    period: url.hostname === 'totp' ? parseInt(url.searchParams.get('period') || '30', 10) : undefined,
-    counter: url.hostname === 'hotp' ? counter : undefined,
-    type: url.hostname,
-  };
+  return { issuer, account, secret, algorithm, digits, period };
 }
 
 export function buildOtpauth(entry) {
@@ -102,10 +94,6 @@ export function buildOtpauth(entry) {
   if (entry.issuer) p.set('issuer', entry.issuer);
   if (entry.algorithm && entry.algorithm !== 'SHA1') p.set('algorithm', entry.algorithm);
   if (entry.digits && entry.digits !== 6) p.set('digits', String(entry.digits));
-  if (entry.type === 'hotp') {
-    p.set('counter', entry.counter || 0);
-    return `otpauth://hotp/${label}?${p.toString()}`;
-  }
   if (entry.period && entry.period !== 30) p.set('period', String(entry.period));
   return `otpauth://totp/${label}?${p.toString()}`;
 }

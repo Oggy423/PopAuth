@@ -64,44 +64,21 @@ await test('secondsRemaining', () => {
 console.log('otpauth');
 await test('parse full URI', () => {
   const e = parseOtpauth('otpauth://totp/GitHub:me%40mail.com?secret=jbsw y3dp&issuer=GitHub&digits=8&period=60&algorithm=sha256'.replace(' ', ''));
-  assert.deepEqual(e, { issuer: 'GitHub', account: 'me@mail.com', secret: 'JBSWY3DP', algorithm: 'SHA256', digits: 8, period: 60, type: 'totp', counter: undefined });
+  assert.deepEqual(e, { issuer: 'GitHub', account: 'me@mail.com', secret: 'JBSWY3DP', algorithm: 'SHA256', digits: 8, period: 60 });
 });
 await test('issuer from label when missing in query', () => {
   const e = parseOtpauth('otpauth://totp/Acme:bob?secret=JBSWY3DP');
   assert.equal(e.issuer, 'Acme');
   assert.equal(e.account, 'bob');
 });
-await test('rejects garbage', () => {
+await test('rejects hotp and garbage', () => {
+  assert.throws(() => parseOtpauth('otpauth://hotp/x?secret=JBSWY3DP'));
   assert.throws(() => parseOtpauth('hello'));
   assert.throws(() => parseOtpauth('otpauth://totp/x'));
 });
-await test('parses HOTP links', () => {
-  const e = parseOtpauth('otpauth://hotp/C?secret=JBSWY3DP');
-  assert.equal(e.type, 'hotp');
-  assert.equal(e.counter, 0);
-  assert.equal(e.period, undefined);
-});
-await test('parses HOTP with counter', () => {
-  const e = parseOtpauth('otpauth://hotp/C?secret=JBSWY3DP&counter=42');
-  assert.equal(e.counter, 42);
-});
-await test('build then parse round trip TOTP', () => {
+await test('build then parse round trip', () => {
   const e = { issuer: 'My Site', account: 'a b@c.com', secret: 'JBSWY3DP', algorithm: 'SHA512', digits: 8, period: 45 };
-  const parsed = parseOtpauth(buildOtpauth(e));
-  assert.equal(parsed.issuer, e.issuer);
-  assert.equal(parsed.account, e.account);
-  assert.equal(parsed.secret, e.secret);
-  assert.equal(parsed.algorithm, e.algorithm);
-  assert.equal(parsed.digits, e.digits);
-  assert.equal(parsed.period, e.period);
-  assert.equal(parsed.type, 'totp');
-});
-await test('build then parse round trip HOTP', () => {
-  const e = { issuer: 'My Site', account: 'hotp@acct', secret: 'JBSWY3DP', algorithm: 'SHA1', digits: 6, type: 'hotp', counter: 7 };
-  const parsed = parseOtpauth(buildOtpauth(e));
-  assert.equal(parsed.type, 'hotp');
-  assert.equal(parsed.counter, 7);
-  assert.equal(parsed.secret, e.secret);
+  assert.deepEqual(parseOtpauth(buildOtpauth(e)), e);
 });
 
 console.log('vault');

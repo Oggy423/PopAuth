@@ -43,9 +43,7 @@ jobs:
         run: npm ci
 
       - name: Run tests (JavaScript and Rust)
-        run: |
-          npm test
-          cd rust && cargo test
+        run: npm test
 
       - name: Build the Rust engine for Android
         working-directory: rust
@@ -101,7 +99,7 @@ jobs:
             PopAuth.apk.sha256
           body: |
             Download **PopAuth.apk** below and open it on your Android phone.
-            SHA-256: `$(cat PopAuth.apk.sha256 | cut -d' ' -f1)`
+            Check the file with the SHA-256 checksum in `PopAuth.apk.sha256` (attached).
 
             Direct link to always get the newest build:
             https://github.com/${{ github.repository }}/releases/latest/download/PopAuth.apk

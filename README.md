@@ -93,3 +93,10 @@ test/                unit tests
 - There is no password or recovery code recovery. Forget them and the vault is gone. Export a backup.
 - Uninstalling the app or clearing its data deletes the vault.
 - Brand icons are from Simple Icons (CC0); the logos belong to their owners.
+
+## Accounts and sync (v2)
+- Sign in with your email: PopAuth emails a 6-digit code. There is no account password.
+- A separate vault password encrypts your codes on the phone. The server only stores ciphertext.
+- A recovery code is shown once in the app. It is the only way back if you forget the vault password.
+- Server: Netlify Functions in `netlify/functions` and `server/`. Set `GMAIL_APP_PASSWORD` (and optionally `GMAIL_USER`, `GOOGLE_CLIENT_ID`, `ALLOWED_ORIGINS`) in Netlify, then put the site URL in `www/js/config.js`.
+- The app still works offline once you are signed in. Old v0.3 vaults upgrade in place.

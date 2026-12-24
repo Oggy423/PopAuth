@@ -1,61 +1,43 @@
-// PopAuth cloud API wrapper. All endpoints are JSON and use the API_BASE from config.js.
-// All endpoints are POST except for vault GET.
-import CONFIG from './config.js';
-import { requestCode, verifyCode, getSession, syncVault, getVault, deleteAccount, signOut } from '../server/core.mjs';
-import { sendCode } from '../server/mailer.mjs';
+import { API_BASE } from './config.js';
 
-// Helper: send a JSON request to the server
-async function postJson(url, data) {
-  const res = await fetch(CONFIG.API_BASE + url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data),
-  });
-  return res.ok ? await res.json() : await res.json().then(e => { throw e; });
+const ACC = 'popauth.account';
+export function getAccount() {
+  try { return JSON.parse(localStorage.getItem(ACC) || 'null'); } catch { return null; }
 }
+export const setAccount = (a) => localStorage.setItem(ACC, JSON.stringify(a));
+export const clearAccount = () => localStorage.removeItem(ACC);
 
-async function getJson(url) {
-  const res = await fetch(CONFIG.API_BASE + url);
-  return res.ok ? await res.json() : await res.json().then(e => { throw e; });
-}
-
-// ---------- Public API ----------
-
-// Request a 6-digit login code. Returns { code } in dev (NETLIFY_DEV=1), else just ok.
-export async function requestCode(email) {
-  if (process.env.NETLIFY_DEV === '1' || process.env.NODE_ENV === 'development') {
-    // In dev, we just return a code (no email needed)
-    return { code: '123456' };
+async function call(method, path, body, auth = true) {
+  const headers = { 'content-type': 'application/json' };
+  if (auth) {
+    const a = getAccount();
+    if (!a?.token) throw Object.assign(new Error('Please sign in'), { status: 401 });
+    headers.authorization = 'Bearer ' + a.token;
   }
-  return requestCode(email, { sendCode, dev: process.env.NETLIFY_DEV === '1' });
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 20000);
+  let res;
+  try {
+    res = await fetch(API_BASE + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctl.signal });
+  } catch {
+    throw Object.assign(new Error('No connection. Check your internet and try again'), { offline: true });
+  } finally {
+    clearTimeout(timer);
+  }
+  let data = {};
+  try { data = await res.json(); } catch {}
+  if (!res.ok) throw Object.assign(new Error(data.error || `Server error (${res.status})`), { status: res.status, data });
+  return data;
 }
 
-// Verify a 6-digit code. Returns { token, email } on success.
-export async function verifyCode(email, code) {
-  return verifyCode(email, code);
-}
-
-// Check a session token. Returns { email, expires } or throws.
-export async function getSession(token) {
-  return getSession(token);
-}
-
-// Sign out: just drop the session.
-export async function signOut(token) {
-  return signOut(token);
-}
-
-// Sync the encrypted vault. `ciphertext` is the blob data (base64); `revision` is a number.
-export async function syncVault(token, { ciphertext, revision }) {
-  return syncVault(token, { ciphertext, revision });
-}
-
-// Fetch the stored encrypted vault (and its revision) for the session.
-export async function getVault(token) {
-  return getVault(token);
-}
-
-// Delete the account: code, session and vault.
-export async function deleteAccount(token) {
-  return deleteAccount(token);
-}
+export const api = {
+  requestCode: (email) => call('POST', '/api/auth/request', { email }, false),
+  verify: (email, code) => call('POST', '/api/auth/verify', { email, code }, false),
+  google: (idToken) => call('POST', '/api/auth/google', { idToken }, false),
+  me: () => call('GET', '/api/me'),
+  getVault: () => call('GET', '/api/vault'),
+  putVault: (record, baseRev) => call('PUT', '/api/vault', { record, baseRev }),
+  logout: () => call('POST', '/api/auth/logout'),
+  deleteAccount: () => call('DELETE', '/api/account'),
+  time: () => call('GET', '/api/time', undefined, false),
+};

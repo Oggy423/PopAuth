@@ -1,11 +1,11 @@
 {
   "name": "popauth",
-  "version": "2.0.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "PopAuth: open-source 2FA authenticator (TOTP) with encrypted vault, encrypted backups and fingerprint unlock",
   "scripts": {
-    "test": "node test/core.test.js && node test/importers.test.js && node test/vault2.test.js && node test/server.test.js",
+    "test": "node test/core.test.js && node test/importers.test.js && node test/vault2.test.js && node test/server.test.mjs && cargo test --manifest-path rust/Cargo.toml",
     "icons": "node scripts/build-icons.mjs",
     "sync": "npx cap sync android",
     "open:android": "npx cap open android",
@@ -17,7 +17,8 @@
     "@capacitor/filesystem": "^6.0.0",
     "@capacitor/share": "^6.0.0",
     "@capgo/capacitor-native-biometric": "^6.0.4",
-    "@netlify/blobs": "^11.1.15"
+    "nodemailer": "^6.9.16",
+    "@netlify/blobs": "^8.1.0"
   },
   "devDependencies": {
     "@capacitor/cli": "^6.0.0",

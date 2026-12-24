@@ -1,7 +1,6 @@
 [build]
-  functions = "netlify/functions"
+  publish = "site"
 
-[[redirects]]
-  source = "/api/*"
-  destination = "/.netlify/functions/api/:splat"
-  status = 200
+[functions]
+  directory = "netlify/functions"
+  node_bundler = "esbuild"

@@ -1,107 +1,96 @@
 import assert from 'node:assert/strict';
-import { createVault, unlockVault } from '../www/js/vault.js';
+import { createVault } from '../www/js/vault.js';
 import {
-  createVault2,
-  unlockAny,
-  saveVault2,
-  formatRecoveryCode,
+  createVaultV2, unlockVaultV2, unlockWithRecovery, unlockAny, saveVaultV2, setPasswordV2, newRecoveryV2,
+  formatRecoveryCode, parseRecoveryCode, isV2,
 } from '../www/js/vault.js';
 
 let passed = 0;
 async function test(name, fn) {
-  try {
-    await fn();
-    passed++;
-    console.log('  ok  ' + name);
-  } catch (e) {
-    console.error('FAIL  ' + name + '\n      ' + e.message);
-    process.exitCode = 1;
-  }
+  try { await fn(); passed++; console.log('  ok  ' + name); } catch (e) { console.error('FAIL  ' + name + '\n      ' + e.message); process.exitCode = 1; }
 }
-
 const FAST = 1000;
-const entries = [
-  { id: '1', issuer: 'A', account: 'a', secret: 'JBSWY3DP', algorithm: 'SHA1', digits: 6, period: 30 },
-];
+const entries = [{ id: '1', issuer: 'A', account: 'a', secret: 'JBSWY3DP', algorithm: 'SHA1', digits: 6, period: 30 }];
 
 console.log('vault v2');
-await test('createVault2 round trip with password', async () => {
-  const { record } = await createVault2('hunter2', entries, FAST);
-  const out = await unlockAny('hunter2', record);
-  assert.equal(out.version, 2);
-  assert.deepEqual(out.entries, entries);
-  assert.ok(out.key);
+await test('password opens the vault', async () => {
+  const { record } = await createVaultV2('hunter22', entries, FAST);
+  assert.ok(isV2(record));
+  assert.deepEqual((await unlockVaultV2('hunter22', record)).entries, entries);
 });
-
-await test('createVault2 round trip with recovery code', async () => {
-  const { record, recoveryCode } = await createVault2('hunter2', entries, FAST);
-  assert.equal(recoveryCode.split('-').length, 8);
-  for (const part of recoveryCode.split('-')) assert.equal(part.length, 4);
-  const out = await unlockAny(recoveryCode, record);
-  assert.equal(out.version, 2);
-  assert.deepEqual(out.entries, entries);
+await test('wrong password is rejected', async () => {
+  const { record } = await createVaultV2('hunter22', entries, FAST);
+  await assert.rejects(() => unlockVaultV2('nope-nope', record), /Wrong password/);
 });
-
-await test('wrong password fails, recovery code still works', async () => {
-  const { record, recoveryCode } = await createVault2('hunter2', entries, FAST);
-  await assert.rejects(() => unlockAny('nope', record), /Wrong password/);
-  const out = await unlockAny(recoveryCode, record);
-  assert.deepEqual(out.entries, entries);
+await test('recovery code opens the vault, in any spelling', async () => {
+  const { record, recoveryCode } = await createVaultV2('hunter22', entries, FAST);
+  assert.match(recoveryCode, /^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
+  assert.deepEqual((await unlockWithRecovery(recoveryCode, record)).entries, entries);
+  assert.deepEqual((await unlockWithRecovery(recoveryCode.toLowerCase().replace(/-/g, ' '), record)).entries, entries);
 });
-
-await test('wrong recovery code fails', async () => {
-  const { record } = await createVault2('hunter2', entries, FAST);
-  await assert.rejects(() => unlockAny('AAAA-BBBB-CCCC-DDDD-EEEE-FFFF-GGGG-HHHH', record), /Wrong password/);
+await test('wrong or malformed recovery code is rejected', async () => {
+  const { record } = await createVaultV2('hunter22', entries, FAST);
+  const other = (await createVaultV2('x-pass-word', [], FAST)).recoveryCode;
+  await assert.rejects(() => unlockWithRecovery(other, record), /not right/);
+  await assert.rejects(() => unlockWithRecovery('ABCD-EFGH', record), /32 letters/);
 });
-
-await test('ciphertext does not contain secret', async () => {
-  const { record } = await createVault2('hunter2', entries, FAST);
+await test('recovery code parse round trip', () => {
+  const bytes = new Uint8Array(20).map((_, i) => i * 7 + 1);
+  assert.deepEqual(parseRecoveryCode(formatRecoveryCode(bytes)), bytes);
+});
+await test('nothing readable is stored', async () => {
+  const { record } = await createVaultV2('hunter22', entries, FAST);
   assert.ok(!JSON.stringify(record).includes('JBSWY3DP'));
 });
-
-await test('tampering is detected', async () => {
-  const { record } = await createVault2('hunter2', entries, FAST);
-  const bytes = Buffer.from(record.data, 'base64');
-  bytes[0] ^= 1;
-  await assert.rejects(() => unlockAny('hunter2', { ...record, data: bytes.toString('base64') }));
-});
-
-await test('saveVault2 re-encrypts with fresh iv', async () => {
-  const { record, key } = await createVault2('pw', entries, FAST);
+await test('saving keeps both unlock methods working', async () => {
+  const { record, session, recoveryCode } = await createVaultV2('hunter22', entries, FAST);
   const more = [...entries, { ...entries[0], id: '2' }];
-  const rec2 = await saveVault2(key, record.salt, record.recSalt, record.iter, more, record);
+  const rec2 = await saveVaultV2(session, more);
   assert.notEqual(rec2.iv, record.iv);
-  assert.deepEqual((await unlockAny('pw', rec2)).entries, more);
+  assert.equal((await unlockVaultV2('hunter22', rec2)).entries.length, 2);
+  assert.equal((await unlockWithRecovery(recoveryCode, rec2)).entries.length, 2);
+});
+await test('forgotten password: recovery code sets a new one', async () => {
+  const { record, recoveryCode } = await createVaultV2('old-password', entries, FAST);
+  const opened = await unlockWithRecovery(recoveryCode, record);
+  const { record: rec2 } = await setPasswordV2(opened.session, 'brand-new-pass', opened.entries, FAST);
+  assert.equal((await unlockVaultV2('brand-new-pass', rec2)).entries.length, 1);
+  await assert.rejects(() => unlockVaultV2('old-password', rec2), /Wrong password/);
+  assert.equal((await unlockWithRecovery(recoveryCode, rec2)).entries.length, 1, 'recovery code still works');
+});
+await test('new recovery code replaces the old one', async () => {
+  const { record, session, recoveryCode } = await createVaultV2('hunter22', entries, FAST);
+  const n = await newRecoveryV2(session, entries);
+  assert.notEqual(n.recoveryCode, recoveryCode);
+  assert.equal((await unlockWithRecovery(n.recoveryCode, n.record)).entries.length, 1);
+  await assert.rejects(() => unlockWithRecovery(recoveryCode, n.record), /not right/);
+  assert.equal((await unlockVaultV2('hunter22', n.record)).entries.length, 1);
+  void record;
+});
+await test('tampering is detected', async () => {
+  const { record } = await createVaultV2('hunter22', entries, FAST);
+  const b = Buffer.from(record.data, 'base64'); b[0] ^= 1;
+  await assert.rejects(() => unlockVaultV2('hunter22', { ...record, data: b.toString('base64') }));
 });
 
-await test('unlockAny upgrades a v1 vault without losing data', async () => {
-  const { record } = await createVault('hunter2', entries, FAST);
-  const out = await unlockAny('hunter2', record);
-  assert.equal(out.version, 1);
-  assert.deepEqual(out.entries, entries);
+console.log('upgrade from the installed version');
+await test('an old vault opens with the same password and is upgraded without losing accounts', async () => {
+  const { record: old } = await createVault('my-old-pass', entries, FAST);
+  const r = await unlockAny('my-old-pass', old);
+  assert.deepEqual(r.entries, entries);
+  assert.ok(r.upgraded && isV2(r.upgraded.record));
+  assert.deepEqual((await unlockVaultV2('my-old-pass', r.upgraded.record)).entries, entries);
+  assert.deepEqual((await unlockWithRecovery(r.upgraded.recoveryCode, r.upgraded.record)).entries, entries);
 });
-
-await test('unlockAny rejects unknown vault format', async () => {
-  await assert.rejects(() => unlockAny('hunter2', { v: 9 }), /Unknown vault format/);
+await test('wrong password on an old vault still fails', async () => {
+  const { record: old } = await createVault('my-old-pass', entries, FAST);
+  await assert.rejects(() => unlockAny('wrong-pass', old), /Wrong password/);
 });
-
-await test('unlockAny rejects missing record', async () => {
-  await assert.rejects(() => unlockAny('hunter2', null), /Unknown vault format/);
-});
-
-await test('v2 unlock with password returns key and recSalt', async () => {
-  const { record } = await createVault2('hunter2', entries, FAST);
-  const out = await unlockAny('hunter2', record);
-  assert.ok(out.recSalt);
-  assert.ok(out.iter);
-});
-
-await test('formatRecoveryCode groups into 8x4 with dashes', () => {
-  const b = new Uint8Array(20);
-  const code = formatRecoveryCode('A'.repeat(64));
-  // junk input stripped to A-Z2-7 then regrouped; just check shape
-  const parts = code.split('-');
-  assert.ok(parts.every((p) => /^[A-Z2-7]{1,4}$/.test(p)));
+await test('an already-upgraded vault opens normally', async () => {
+  const { record } = await createVaultV2('pw-pw-pw-pw', entries, FAST);
+  const r = await unlockAny('pw-pw-pw-pw', record);
+  assert.equal(r.upgraded, undefined);
+  assert.equal(r.entries.length, 1);
 });
 
 console.log(`\n${passed} passed${process.exitCode ? ', some FAILED' : ''}`);

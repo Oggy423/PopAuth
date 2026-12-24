@@ -1,6 +1,4 @@
-// PopAuth cloud sync configuration.
-// The server is the Netlify Functions deployment for this project.
-const API_BASE = 'https://popauth-api.netlify.app';
-const CONFIG = { API_BASE };
-export default CONFIG;
-export { API_BASE };
+// Where the PopAuth server lives (Netlify). Set once at build time.
+export const API_BASE = 'https://popauth-api.netlify.app';
+// Web OAuth client id for "Continue with Google". Leave empty until Google sign-in is set up.
+export const GOOGLE_CLIENT_ID = '';

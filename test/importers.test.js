@@ -43,16 +43,13 @@ test('parses several accounts', () => {
   assert.equal(r.entries[1].digits, 8);
   assert.equal(r.entries[1].account, 'plain-name');
 });
-test('imports HOTP entries with counter 0', () => {
+test('counts HOTP as skipped, keeps TOTP', () => {
   const r = parseGoogleMigration(migrationUri([
     { secret: Buffer.from('abcdefghij'), name: 'a', issuer: 'A', type: 1 },
     { secret: Buffer.from('abcdefghij'), name: 'b', issuer: 'B' },
   ]));
-  assert.equal(r.entries.length, 2);
-  assert.equal(r.entries[0].type, 'hotp');
-  assert.equal(r.entries[0].counter, 0);
-  assert.equal(r.entries[1].period, 30);
-  assert.equal(r.skipped, 0);
+  assert.equal(r.entries.length, 1);
+  assert.equal(r.skipped, 1);
 });
 test('reports batch position for multi-QR exports', () => {
   const r = parseGoogleMigration(migrationUri([{ secret: Buffer.from('abcdefghij'), name: 'a', issuer: 'A' }], { size: 3, index: 1 }));
@@ -84,13 +81,10 @@ test('2FAS plain export', () => {
 test('2FAS encrypted export gives a clear message', () => {
   assert.throws(() => parse2FAS({ servicesEncrypted: 'abc' }), /encrypted/);
 });
-test('otpauth link list parses TOTP and HOTP', () => {
+test('otpauth link list', () => {
   const r = parseLinks('otpauth://totp/A:a?secret=JBSWY3DP&issuer=A\n\nnonsense\notpauth://totp/B:b?secret=JBSWY3DP&issuer=B\notpauth://hotp/C?secret=JBSWY3DP\n');
-  assert.equal(r.entries.length, 3);
-  assert.equal(r.entries[0].type, 'totp');
-  assert.equal(r.entries[1].type, 'totp');
-  assert.equal(r.entries[2].type, 'hotp');
-  assert.equal(r.skipped, 0);
+  assert.equal(r.entries.length, 2);
+  assert.equal(r.skipped, 1);
 });
 
 console.log('file detection');
