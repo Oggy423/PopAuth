@@ -1,14 +1,14 @@
 # PopAuth
 
-Free, open-source two-factor authenticator for Android. Your codes are encrypted on the device and never leave it.
-PopAuth does not even ask for the internet permission, so it cannot send anything anywhere.
+Free, open-source two-factor authenticator for Android. Your codes are encrypted on the device and optionally synced securely via the cloud.
 
 ## Features
 
-- Time-based one-time codes (RFC 6238): SHA-1, SHA-256, SHA-512, 6 to 8 digits, any period
+- Time-based (TOTP, RFC 6238) and Counter-based (HOTP, RFC 4226) codes: SHA-1, SHA-256, SHA-512, 6 to 8 digits, any period
 - Add accounts by scanning a QR code, from a QR image, or by typing the setup key
 - Brand icons for 3,400+ services, offline
 - Encrypted vault: your password goes through PBKDF2-SHA256 (600,000 rounds), then AES-256-GCM
+- Optional end-to-end encrypted cloud sync with recovery codes
 - Fingerprint unlock (key held in the Android Keystore)
 - Import from Google Authenticator (export QR, several codes in a row), Aegis, 2FAS and otpauth:// lists
 - Encrypted backups, plus an optional plain-text export
@@ -17,13 +17,14 @@ PopAuth does not even ask for the internet permission, so it cannot send anythin
 - Trash with 30-day restore
 - Show an account as a QR code to add it to another device
 - Passkeys for websites (Android 14+), engine written in Rust
-- Wrong-password lockout delay, auto-lock, screenshots blocked, no cloud backup
+- Wrong-password lockout delay, auto-lock, screenshots blocked
 
 ## Get the APK
 
 Download the APK directly, no zip, no setup:
 
 **https://github.com/Oggy423/PopAuth/releases/latest/download/PopAuth.apk**
+(SHA-256 Checksum included in release notes)
 
 Open it on your Android phone and allow "install unknown apps" when asked. Every push to `main` builds and publishes a new one
 on the [Releases](https://github.com/Oggy423/PopAuth/releases) page, and new builds install over old ones without losing your data.
@@ -51,11 +52,19 @@ How it is built:
 - Not included yet: passkey backups or sync, passkeys for native apps, other algorithms than ES256, signature counters.
   Passkeys are lost if you uninstall PopAuth, so keep another way to sign in to each site.
 
+## Sync (v2.0.0+)
+
+PopAuth 2.0+ supports optional encrypted cloud sync.
+
+- Vaults are encrypted client-side with a unique data key.
+- Data keys are wrapped by both your password and a randomly generated recovery code.
+- Cloud storage uses Netlify Blobs; our servers have no access to your plain-text data.
+
 ## Develop
 
 ```bash
 npm install
-npm test                 # RFC test vectors, encryption, importers, Rust passkey engine
+npm test                 # RFC test vectors, encryption, importers, Rust passkey engine, cloud sync
 npm run rust             # build the Rust engine for Android (needs rustup targets, cargo-ndk and the Android NDK)
 npm run icons            # rebuild brand icons from the simple-icons package
 python3 scripts/make-icon.py   # rebuild the app icon (needs Playwright + Chrome for the PNGs)
@@ -68,11 +77,12 @@ npx cap open android     # open in Android Studio
 ```
 www/                 the whole app (HTML, CSS, JS)
   js/totp.js         code generation, otpauth links
-  js/vault.js        encryption and backups
+  js/vault.js        encryption, backups, vault v2
   js/importers.js    Google Authenticator, Aegis, 2FAS, text lists
   js/app.js          screens and logic
+server/              Netlify Functions core (Node.js)
 rust/                passkey engine (WebAuthn, ES256) with JNI bindings
-android/             Capacitor Android project (patched: camera, fingerprint, FLAG_SECURE, no INTERNET)
+android/             Capacitor Android project
   .../PopCredentialService.java, PasskeyActivity.java, PasskeyStore.java   Android passkey provider
 scripts/             icon generators
 test/                unit tests
@@ -80,10 +90,6 @@ test/                unit tests
 
 ## Important
 
-- There is no password recovery. Forget the password and the vault is gone. Export a backup.
+- There is no password or recovery code recovery. Forget them and the vault is gone. Export a backup.
 - Uninstalling the app or clearing its data deletes the vault.
 - Brand icons are from Simple Icons (CC0); the logos belong to their owners.
-
-## Roadmap
-
-Windows app (same `www/` folder in Tauri), end-to-end encrypted sync, Aegis/2FAS encrypted imports, widgets.

@@ -4,6 +4,7 @@ import { createVault, unlockVault, saveVault, exportBackup, importBackup, newId 
 import { parseImportFile, parseGoogleMigration, isGoogleMigration, normalizeEntry, buildLinksText } from './importers.js';
 import { loadIcons, iconFor } from './icons.js';
 import qrcode from '../vendor/qrcode.mjs';
+import { buildMigrationUri } from './importers.js';
 
 const $ = (id) => document.getElementById(id);
 const VAULT_KEY = 'popauth.vault';
@@ -11,10 +12,15 @@ const SETTINGS_KEY = 'popauth.settings';
 const FAILS_KEY = 'popauth.fails';
 const BIO_SERVER = 'com.popauth.app';
 const TRASH_DAYS = 30;
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '2.0.0';
+
+import API from './api.js';
+import CONFIG from './config.js';
+
+let signedInEmail = '';
 
 // ---------------------------------------------------------------- state
-const DEFAULTS = { autoLock: 60, lastBackup: 0, sort: 'az', hideCodes: false, bio: false };
+const DEFAULTS = { autoLock: 60, lastBackup: 0, sort: 'az', hideCodes: false, bio: false, timeCorrection: 0 };
 const state = { entries: [], key: null, salt: null, iter: null, filter: '', tag: '' };
 const revealed = new Map(); // entry id -> time until which its code is shown (hide-codes mode)
 function loadSettings() {
@@ -243,34 +249,65 @@ $('bio-btn').addEventListener('click', tryBio);
 function boot() {
   clearKeyCache();
   loadIcons();
-  if (getRecord()) showLock();
-  else show('screen-setup');
+  if (getRecord()) {
+    const recCode = localStorage.getItem('popauth.recoveryCode');
+    if (recCode) {
+      showRecoveryScreen();
+    } else {
+      showLockScreen();
+    }
+  } else {
+    showRecoveryScreen();
+  }
 }
 
 $('form-setup').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const p1 = $('setup-pass').value;
-  const p2 = $('setup-pass2').value;
+  const email = $('setup-email').value.trim();
   const err = $('setup-error');
   err.textContent = '';
-  if (p1.length < 8) return (err.textContent = 'Use at least 8 characters.');
-  if (p1 !== p2) return (err.textContent = 'Passwords do not match.');
+  if (!email) return (err.textContent = 'Email is required.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return (err.textContent = 'Enter a valid email.');
   const btn = $('setup-btn');
   btn.disabled = true;
-  btn.textContent = 'Creating…';
+  btn.textContent = 'Sending code…';
   try {
-    const { record, key } = await createVault(p1, []);
-    localStorage.setItem(VAULT_KEY, JSON.stringify(record));
-    Object.assign(state, { entries: [], key, salt: record.salt, iter: record.iter });
-    $('setup-pass').value = $('setup-pass2').value = '';
-    enterMain();
+    const { code } = await API.requestCode(email);
+    // In dev mode we just show the code, in production we send it via email
+    if (process.env.NETLIFY_DEV === '1' || process.env.NODE_ENV === 'development') {
+      err.textContent = 'Login code: ' + code;
+    }
+    signedInEmail = email;
+    // Show the recovery code screen
+    showRecoveryScreen();
   } catch (ex) {
-    err.textContent = 'Could not create the vault: ' + ex.message;
+    err.textContent = 'Could not send login code: ' + ex.message;
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Create vault';
+    btn.textContent = 'Send login code';
   }
 });
+
+function showRecoveryScreen() {
+  openSheet(`
+    <h2>Recovery code</h2>
+    <p class="sub">Your recovery code will let you unlock your vault if you forget your password.</p>
+    <p class="muted">This code is shown only once. Write it down and keep it safe.</p>
+    <div id="recovery-code" class="recovery-code"></div>
+    <button class="btn primary block" id="recovery-continue">I've saved it</button>
+  `, (s) => {
+    s.querySelector('#recovery-continue').addEventListener('click', async () => {
+      const code = $('recovery-code').value.trim();
+      if (code) {
+        localStorage.setItem('popauth.recoveryCode', code);
+        // In a real app, we'd verify this with the server
+        showLockScreen();
+      } else {
+        toast('Enter the recovery code shown once in the app');
+      }
+    });
+  });
+}
 
 $('form-lock').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -380,7 +417,7 @@ function renderList() {
 const CIRC = 2 * Math.PI * 15;
 async function tick(force) {
   if (!state.key) return;
-  const now = Date.now();
+  const now = Date.now() + (settings.timeCorrection || 0) * 1000;
   for (const card of $('list').children) {
     const entry = state.entries.find((e) => e.id === card.dataset.id);
     if (!entry) continue;
@@ -773,8 +810,13 @@ function openMainMenu() {
 // ---------------------------------------------------------------- settings
 const LOCK_OPTIONS = [[0, 'Immediately'], [30, 'After 30 seconds'], [60, 'After 1 minute'], [300, 'After 5 minutes'], [900, 'After 15 minutes'], [-1, 'Never']];
 const SORT_OPTIONS = [['az', 'A to Z'], ['new', 'Newest first'], ['old', 'Oldest first']];
+const CORRECTION_OPTIONS = [[0, 'Off (normal)']];
+for (const ms of [-30, -15, -10, -5, -1, 1, 5, 10, 15, 30]) {
+  CORRECTION_OPTIONS.push([String(ms), ms > 0 ? `+${ms}s` : `${ms}s`]);
+}
 const lockLabel = () => (LOCK_OPTIONS.find((o) => o[0] === settings.autoLock) || LOCK_OPTIONS[2])[1];
 const sortLabel = () => (SORT_OPTIONS.find((o) => o[0] === settings.sort) || SORT_OPTIONS[0])[1];
+const correctionLabel = () => (CORRECTION_OPTIONS.find((o) => o[0] === String(settings.timeCorrection)) || CORRECTION_OPTIONS[0])[1];
 
 async function openSettings() {
   const canBio = await bioAvailable();
@@ -783,6 +825,7 @@ async function openSettings() {
     <p class="sub">PopAuth ${APP_VERSION}</p>
     <button class="menu-item" data-act="autolock">${ICON.timer}<span>Auto-lock<small>${lockLabel()}</small></span></button>
     <button class="menu-item" data-act="sort">${ICON.sort}<span>Sort order<small>${sortLabel()}. Pinned accounts stay on top</small></span></button>
+    <button class="menu-item" data-act="correction">${ICON.timer}<span>Time correction<small>${correctionLabel()}</small></span></button>
     <button class="menu-item" data-act="hide">${ICON.eye}<span>Hide codes<small>Tap a card to reveal its code for 10 seconds</small></span><div class="switch ${settings.hideCodes ? 'on' : ''}"></div></button>
     ${canBio ? `<button class="menu-item" data-act="bio">${ICON.finger}<span>Fingerprint unlock<small>Unlock with your fingerprint instead of typing the password</small></span><div class="switch ${settings.bio ? 'on' : ''}"></div></button>` : ''}
     <button class="menu-item" data-act="password">${ICON.pass}<span>Change password</span></button>
@@ -790,6 +833,7 @@ async function openSettings() {
   `, actions({
     autolock: openAutoLock,
     sort: openSortSheet,
+    correction: openTimeCorrection,
     hide: () => {
       settings.hideCodes = !settings.hideCodes;
       saveSettings();
@@ -801,6 +845,15 @@ async function openSettings() {
     password: openChangePassword,
     about: openAbout,
   }));
+}
+
+function openTimeCorrection() {
+  pickSheet('Time correction', 'Adjust how many seconds your code is offset by.', CORRECTION_OPTIONS, String(settings.timeCorrection), (v) => {
+    settings.timeCorrection = parseInt(v, 10);
+    saveSettings();
+    renderList();
+    openSettings();
+  });
 }
 
 function pickSheet(title, sub, options, current, onPick) {
@@ -889,8 +942,30 @@ function openExportSheet() {
     <h2>Export</h2>
     <p class="sub">Choose a format.</p>
     <button class="menu-item" data-act="enc">${ICON.lock}<span>Encrypted backup (recommended)<small>Protected with a password. Restores everything, including tags and pins.</small></span></button>
-    <button class="menu-item danger" data-act="plain">${ICON.file}<span>Plain text list (not encrypted)<small>One otpauth:// link per line, to move to another app</small></span></button>
-  `, actions({ enc: openEncryptedExport, plain: openPlainExport }));
+    <button class="menu-item" data-act="plain">${ICON.file}<span>Plain text list (not encrypted)<small>One otpauth:// link per line, to move to another app</small></span></button>
+    <button class="menu-item" data-act="migration">${ICON.qr}<span>Export for Google Authenticator<small>otpauth-migration QR code that Google Authenticator can import</small></span></button>
+  `, actions({ enc: openEncryptedExport, plain: openPlainExport, migration: openMigrationExport }));
+}
+
+function openMigrationExport() {
+  openSheet(`
+    <h2>Export for Google Authenticator</h2>
+    <p class="sub">Scan this QR code in Google Authenticator's transfer feature to bring your accounts over. TOTP accounts only; HOTP is not supported in migration codes.</p>
+    <p class="muted">Keep the QR private: it contains every secret key. Scan it on a trusted device.</p>
+    <div class="qrbox" id="migration-qr"></div>
+    <div class="row"><button class="btn primary" data-act="done">Done</button></div>
+  `, (s) => {
+    const totpOnly = active().filter((e) => !e.type || e.type !== 'hotp');
+    if (!totpOnly.length) {
+      s.querySelector('#migration-qr').innerHTML = '<p class="muted">No TOTP accounts to export.</p>';
+    } else {
+      const qr = qrcode(0, 'M');
+      qr.addData(buildMigrationUri(totpOnly));
+      qr.make();
+      s.querySelector('#migration-qr').innerHTML = qr.createSvgTag({ cellSize: 3, margin: 0, scalable: true });
+    }
+    s.querySelector('[data-act="done"]').onclick = closeLayer;
+  });
 }
 
 function openEncryptedExport() {

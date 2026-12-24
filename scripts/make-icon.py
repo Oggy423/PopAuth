@@ -7,8 +7,8 @@ RES = os.path.join(ROOT, 'android/app/src/main/res')
 
 # The letter P (108 x 108 canvas, inside the adaptive-icon safe zone). Hole uses even-odd fill.
 P = "M36,26H62A19,19 0 0 1 62,64H54V82H36Z M54,40H61A5,5 0 0 1 61,50H54Z"
-LAYERS = 8                     # depth of the extrusion
-DX, DY = 0.95, 1.15            # direction of the extrusion (down and right)
+LAYERS = 16                    # depth of the extrusion (more = smoother gradient)
+DX, DY = 0.475, 0.575          # per-layer step; total offset stays ~ (7.6, 9.2)
 SHIFT = (-LAYERS * DX / 2, -LAYERS * DY / 2)  # keep the whole thing centred
 BG = '#6D28D9'
 SIDE_NEAR, SIDE_FAR = (0x7c, 0x3a, 0xed), (0x3b, 0x0f, 0x7a)
@@ -24,7 +24,6 @@ def svg_group(clip=None):
     for n in range(LAYERS, 0, -1):
         out.append(f'<path d="{P}" fill="{side_color(n-1)}" fill-rule="evenodd" transform="translate({n*DX:.2f} {n*DY:.2f})"/>')
     out.append(f'<path d="{P}" fill="#FFFFFF" fill-rule="evenodd"/>')
-    out.append(f'<path d="M36,26H62A19,19 0 0 1 80.6,41H36Z" fill="#EDE9FE" fill-rule="evenodd" opacity="0.0"/>')
     out.append('</g>')
     return '\n'.join(out)
 

@@ -43,7 +43,9 @@ jobs:
         run: npm ci
 
       - name: Run tests (JavaScript and Rust)
-        run: npm test
+        run: |
+          npm test
+          cd rust && cargo test
 
       - name: Build the Rust engine for Android
         working-directory: rust
@@ -75,9 +77,12 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
-      - name: Name the APK and check it
+      - name: Name the APK and generate checksums
         run: |
           cp android/app/build/outputs/apk/debug/app-debug.apk PopAuth.apk
+          sha256sum PopAuth.apk > PopAuth.apk.sha256
+          echo "=== SHA-256 Checksum ==="
+          cat PopAuth.apk.sha256
           unzip -l PopAuth.apk | grep -E "libpopauth_core.so|privileged_browsers.json"
           ls -la PopAuth.apk
 
@@ -91,9 +96,12 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: PopAuth build ${{ github.run_number }}
           make_latest: true
-          files: PopAuth.apk
+          files: |
+            PopAuth.apk
+            PopAuth.apk.sha256
           body: |
             Download **PopAuth.apk** below and open it on your Android phone.
+            SHA-256: `$(cat PopAuth.apk.sha256 | cut -d' ' -f1)`
 
             Direct link to always get the newest build:
             https://github.com/${{ github.repository }}/releases/latest/download/PopAuth.apk

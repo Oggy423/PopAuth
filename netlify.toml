@@ -1,0 +1,7 @@
+[build]
+  functions = "netlify/functions"
+
+[[redirects]]
+  source = "/api/*"
+  destination = "/.netlify/functions/api/:splat"
+  status = 200
