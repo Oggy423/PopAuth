@@ -183,3 +183,11 @@ summary { color: var(--accent-2); cursor: pointer; padding: 4px 2px 12px; font-w
 @keyframes fade { from { opacity: 0; } }
 @keyframes rise { from { transform: translateY(40px); opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+.recovery-code { font: 700 19px/1.7 ui-monospace, "SF Mono", Menlo, monospace; letter-spacing: .08em; background: var(--card, #1a1226); border: 1px dashed var(--accent); border-radius: 14px; padding: 16px 10px; margin: 0 0 14px; word-spacing: .35em; user-select: all; }
+.check { display: flex; gap: 10px; align-items: center; text-align: left; margin: 16px 2px; font-size: 14.5px; }
+.check input { width: 20px; height: 20px; accent-color: var(--accent); }
+#form-code, #form-email { margin-top: 4px; }
+#screen-account .link { display: block; margin: 10px auto 0; }
+#screen-account #google-btn { margin-top: 10px; }
+.btn[disabled] { opacity: .5; }

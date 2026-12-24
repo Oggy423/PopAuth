@@ -11,12 +11,55 @@
 </head>
 <body>
 
+<!-- Sign in / create account (email + emailed code) -->
+<section id="screen-account" class="screen hidden">
+  <div class="center-card">
+    <img class="logo" src="logo.svg" alt="" width="104" height="104">
+    <h1 id="acc-title">Welcome to PopAuth</h1>
+    <p class="muted" id="acc-sub">Sign in or create your account with your email. We send you a 6-digit code, no account password to remember.</p>
+    <form id="form-email" autocomplete="on">
+      <label class="field"><span>Email</span>
+        <input id="acc-email" type="email" required placeholder="you@example.com" autocomplete="email" inputmode="email">
+      </label>
+      <p id="email-error" class="error" role="alert"></p>
+      <button class="btn primary block" id="email-btn" type="submit">Continue with email</button>
+      <button class="btn block hidden" id="google-btn" type="button">Continue with Google</button>
+    </form>
+    <form id="form-code" class="hidden" autocomplete="off">
+      <label class="field"><span id="code-label">6-digit code</span>
+        <input id="acc-code" class="mono" type="text" inputmode="numeric" pattern="[0-9 ]*" maxlength="7" required placeholder="123456" autocomplete="one-time-code">
+      </label>
+      <p id="code-error" class="error" role="alert"></p>
+      <button class="btn primary block" id="code-btn" type="submit">Verify</button>
+      <button class="link" id="code-resend" type="button">Send a new code</button>
+      <button class="link" id="code-back" type="button">Use a different email</button>
+    </form>
+    <button class="link hidden" id="acc-offline" type="button">Continue offline for now</button>
+  </div>
+</section>
+
+<!-- Recovery code: shown once -->
+<section id="screen-recovery" class="screen hidden">
+  <div class="center-card">
+    <img class="logo" src="logo.svg" alt="" width="84" height="84">
+    <h1>Your recovery code</h1>
+    <p class="muted">If you forget your vault password, this code is the only way back to your codes. We can not see it and can not reset it. Write it down or store it in a safe place.</p>
+    <div id="rec-code" class="recovery-code" aria-label="Recovery code"></div>
+    <div class="row">
+      <button class="btn" id="rec-copy" type="button">Copy</button>
+      <button class="btn" id="rec-share" type="button">Save / share</button>
+    </div>
+    <label class="check"><input type="checkbox" id="rec-ok"><span>I have saved my recovery code</span></label>
+    <button class="btn primary block" id="rec-done" type="button" disabled>Continue</button>
+  </div>
+</section>
+
 <!-- First run: create the vault password -->
 <section id="screen-setup" class="screen hidden">
   <div class="center-card">
     <img class="logo" src="logo.svg" alt="" width="104" height="104">
-    <h1>Welcome to PopAuth</h1>
-    <p class="muted">Create a password. Your codes are encrypted on this device and only you can open them.</p>
+    <h1>Create your vault password</h1>
+    <p class="muted">This password encrypts your codes on this phone. We never see it. It is separate from your email sign-in.</p>
     <form id="form-setup" autocomplete="off">
       <label class="field"><span>Password</span>
         <input id="setup-pass" type="password" minlength="8" required placeholder="At least 8 characters" autocomplete="new-password">
@@ -24,7 +67,7 @@
       <label class="field"><span>Confirm password</span>
         <input id="setup-pass2" type="password" minlength="8" required placeholder="Type it again" autocomplete="new-password">
       </label>
-      <p class="warn">There is no password reset. If you forget it, your codes cannot be recovered. Keep an encrypted backup.</p>
+      <p class="warn">If you forget it you will need the recovery code shown on the next screen.</p>
       <p id="setup-error" class="error" role="alert"></p>
       <button class="btn primary block" id="setup-btn" type="submit">Create vault</button>
     </form>
@@ -43,6 +86,7 @@
       </label>
       <p id="lock-error" class="error" role="alert"></p>
       <button class="btn primary block" id="lock-btn" type="submit">Unlock</button>
+      <button class="link" id="forgot-btn" type="button">Forgot password?</button>
       <button class="btn block bio-btn hidden" id="bio-btn" type="button">
         <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 11c0 3-.5 5-2 8"/><path d="M8.5 21c1.5-2.5 2-5 2-7.5a1.5 1.5 0 013 0c0 3-.5 6-2 9"/><path d="M5 18c.7-2 1-4 1-6a6 6 0 0112 0c0 1.5-.1 3-.5 4.5"/><path d="M3 12a9 9 0 0118 0"/></svg>
         Unlock with fingerprint
