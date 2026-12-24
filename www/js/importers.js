@@ -1,5 +1,5 @@
 // Import from other authenticator apps. Everything here is pure parsing (no storage, no network).
-import { base32Encode, normalizeSecret, isValidBase32 } from './base32.js';
+import { base32Encode, base32Decode, normalizeSecret, isValidBase32 } from './base32.js';
 import { parseOtpauth } from './totp.js';
 
 const ALGOS = ['SHA1', 'SHA256', 'SHA512'];
@@ -112,8 +112,8 @@ export function parseGoogleMigration(uri) {
       else if (g.field === 6) p.type = g.value;
     }
     const algo = { 0: 'SHA1', 1: 'SHA1', 2: 'SHA256', 3: 'SHA512' }[p.algorithm];
-    if (p.type === 1 || !algo || !p.secret || !p.secret.length) {
-      skipped++; // HOTP (counter based) and MD5 are not supported
+    if (!algo || !p.secret || !p.secret.length) {
+      skipped++;
       continue;
     }
     let issuer = (p.issuer || '').trim();
@@ -124,7 +124,11 @@ export function parseGoogleMigration(uri) {
       if (!issuer) issuer = head;
       if (!issuer || head === issuer) account = account.slice(colon + 1).trim();
     }
-    entries.push({ issuer, account, secret: base32Encode(p.secret), algorithm: algo, digits: p.digits === 2 ? 8 : 6, period: 30 });
+    if (p.type === 1) {
+      entries.push({ issuer, account, secret: base32Encode(p.secret), algorithm: algo, digits: p.digits === 2 ? 8 : 6, type: 'hotp', counter: 0 });
+    } else {
+      entries.push({ issuer, account, secret: base32Encode(p.secret), algorithm: algo, digits: p.digits === 2 ? 8 : 6, period: 30 });
+    }
   }
   if (!entries.length && !skipped) throw new Error('No accounts found in that export code');
   return { source: 'Google Authenticator', entries, skipped, batch };
@@ -202,6 +206,43 @@ export function parseLinks(text) {
 
 export function buildLinksText(entries, buildOtpauth) {
   return entries.map((e) => buildOtpauth(e)).join('\n') + '\n';
+}
+
+// Build an otpauth-migration:// URI for exporting accounts as a Google Authenticator QR.
+// `entries` must be TOTP entries only (HOTP is not supported in migration URIs).
+export function buildMigrationUri(entries, { size = 1, index = 0 } = {}) {
+  const body = [];
+  body.push(...intField(2, 1));
+  body.push(...intField(3, size));
+  body.push(...intField(4, index));
+  body.push(...intField(5, 12345));
+  for (const e of entries) {
+    const p = [];
+    const secret = base32Decode(e.secret);
+    p.push(...lenField(1, secret));
+    const name = new TextEncoder().encode(`${e.issuer}:${e.account}`);
+    p.push(...lenField(2, name));
+    p.push(...intField(4, 1)); // SHA1
+    p.push(...intField(5, e.digits === 8 ? 2 : 1)); // 6 digits -> 1, 8 digits -> 2
+    body.push(...lenField(1, p));
+  }
+  const data = Buffer.from(body).toString('base64');
+  return 'otpauth-migration://offline?data=' + encodeURIComponent(data);
+}
+
+function intField(f, v) {
+  const out = [];
+  for (const b of varint(v)) out.push(b);
+  return lenField(f, out);
+}
+function lenField(f, bytes) {
+  return [...varint(f * 8 + 2), ...varint(bytes.length), ...bytes];
+}
+function varint(n) {
+  const o = [];
+  while (n > 127) { o.push((n & 127) | 128); n = Math.floor(n / 128); }
+  o.push(n);
+  return o;
 }
 
 // ---------------------------------------------------------------- figure out what a chosen file is
