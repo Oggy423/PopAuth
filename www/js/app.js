@@ -35,8 +35,11 @@ async function persist() {
   localStorage.setItem(VAULT_KEY, JSON.stringify(rec));
   queueSync();
 }
-const active = () => state.entries.filter((e) => !e.deleted);
-const trashed = () => state.entries.filter((e) => e.deleted);
+// Passkeys travel inside the vault (so they sync and back up) but are not shown in the code list
+const isPk = (e) => e.type === 'passkey';
+const active = () => state.entries.filter((e) => !e.deleted && !isPk(e));
+const trashed = () => state.entries.filter((e) => e.deleted && !isPk(e));
+const pkEntries = () => state.entries.filter(isPk);
 const entryKey = (e) => `${e.issuer}|${e.account}|${e.secret}`;
 
 // Fill in fields that older vaults may not have, and drop things that sat in the trash too long
@@ -330,6 +333,7 @@ function lockNow() {
 function enterMain() {
   show('screen-main');
   persist().catch(() => {}); // saves migrated fields / purged trash
+  syncPasskeys();
   renderList();
 }
 
@@ -714,6 +718,11 @@ function resumeScanSoon() {
 
 // Handles any scanned text. Returns { done, message } where done=false means "keep scanning".
 async function processCode(text) {
+  if (/^FIDO:\//i.test(text.trim())) {
+    if (!Passkeys) throw new Error('Passkey sign-in works in the Android app only');
+    await Passkeys.openFido({ uri: text.trim() });
+    return { done: true, message: 'Opening Android passkey sign-in…' };
+  }
   if (isGoogleMigration(text)) {
     const res = parseGoogleMigration(text);
     const r = await addMany(res.entries);
@@ -936,7 +945,9 @@ function openEncryptedExport() {
       btn.disabled = true;
       btn.textContent = 'Encrypting…';
       try {
-        const text = await exportBackup(active(), String(f.get('p1')));
+        await syncPasskeys();
+        const keys = pkEntries().filter((e) => !e.deleted && e.passkey);
+        const text = await exportBackup([...active(), ...keys], String(f.get('p1')));
         await deliverFile(`popauth-backup-${new Date().toISOString().slice(0, 10)}.json`, text, 'application/json');
         settings.lastBackup = Date.now();
         saveSettings();
@@ -1061,9 +1072,10 @@ function openBackupPassword(fileName, text) {
       btn.textContent = 'Decrypting…';
       try {
         const incoming = await importBackup(text, String(new FormData(e.target).get('p')));
-        const r = await addMany(incoming);
+        const keys = await addPasskeysFromBackup(incoming.filter(isPk));
+        const r = await addMany(incoming.filter((x) => !isPk(x)));
         closeLayer();
-        toast(summary(r), 3200);
+        toast(summary(r) + (keys ? `, ${keys} passkey${keys === 1 ? '' : 's'}` : ''), 3200);
       } catch (ex) {
         err.textContent = ex.message;
         btn.disabled = false;
@@ -1103,7 +1115,64 @@ function openTrash() {
 }
 
 // ---------------------------------------------------------------- passkeys (Android 14+, handled by the Rust engine)
+// Keeps the passkeys on this phone and the copies inside the vault the same. Deleting leaves a marker, so a
+// passkey removed on one phone is also removed on the others.
+let pkSyncing = false;
+async function syncPasskeys() {
+  if (!Passkeys || !state.session || pkSyncing) return;
+  pkSyncing = true;
+  let changed = false;
+  try {
+    const st = await Passkeys.status();
+    if (st.sdk < 34) return;
+    const nat = (await Passkeys.exportAll()).items || [];
+    const have = new Set(nat.map((r) => r.id));
+    const byId = new Map(pkEntries().map((e) => [e.id, e]));
+    for (const r of nat) {
+      const e = byId.get(r.id);
+      if (!e) {
+        state.entries.push({ id: r.id, type: 'passkey', passkey: r, added: Date.now(), deleted: 0, pinned: false, tags: [] });
+        changed = true;
+      } else if (e.deleted) {
+        await Passkeys.remove({ id: r.id }); // removed on another phone
+        have.delete(r.id);
+      }
+    }
+    const missing = pkEntries().filter((e) => !e.deleted && e.passkey && !have.has(e.id)).map((e) => e.passkey);
+    if (missing.length) await Passkeys.importAll({ records: missing });
+  } catch {
+    // no passkey support here: nothing to do
+  } finally {
+    pkSyncing = false;
+  }
+  if (changed) await persist();
+}
+
+async function addPasskeysFromBackup(list) {
+  const known = new Map(pkEntries().map((e) => [e.id, e]));
+  let n = 0;
+  for (const e of list) {
+    if (!e || e.deleted || !e.passkey || known.has(e.id)) continue;
+    state.entries.push({ id: String(e.id), type: 'passkey', passkey: e.passkey, added: Date.now(), deleted: 0, pinned: false, tags: [] });
+    n++;
+  }
+  if (n) {
+    await persist();
+    await syncPasskeys();
+  }
+  return n;
+}
+
+async function forgetPasskey(id) {
+  await Passkeys.remove({ id });
+  const e = pkEntries().find((x) => x.id === id);
+  if (e) Object.assign(e, { passkey: null, deleted: Date.now() });
+  else state.entries.push({ id, type: 'passkey', passkey: null, added: Date.now(), deleted: Date.now(), pinned: false, tags: [] });
+  await persist();
+}
+
 async function openPasskeys() {
+  await syncPasskeys();
   let st = { sdk: 0, engine: false };
   let items = [];
   try {
@@ -1119,7 +1188,8 @@ async function openPasskeys() {
     ${supported && !st.engine ? '<p class="warn">The passkey engine is missing from this build. Install the latest PopAuth.apk.</p>' : ''}
     ${supported ? `<button class="btn primary block" data-act="enable">Turn on PopAuth for passkeys</button>
       <p class="sub" style="margin-top:10px">Android opens its settings. Choose <b>PopAuth</b> in the list of passkey and password services.</p>
-      <p class="warn">Passkeys are not part of backups yet and are lost if you uninstall PopAuth or reset the phone. Keep another way to sign in to each site.</p>
+      <p class="sub">Passkeys are saved in your encrypted vault, so they sync to your account and are included in encrypted backups. Keep another way to sign in to each site anyway.</p>
+      <button class="btn block" data-act="qr" style="margin-top:6px">Scan a sign-in QR code</button>
       <h2 style="margin-top:18px">Saved on this phone</h2>` : ''}
     ${supported ? (items.length ? items.map((m) => `<div class="trash-row" data-id="${esc(m.id)}">
         <div class="meta"><div class="issuer"><span>${esc(m.rpName || m.rpId)}</span></div>
@@ -1130,6 +1200,7 @@ async function openPasskeys() {
     s.onclick = (ev) => {
       const el = ev.target.closest('[data-act]');
       if (!el) return;
+      if (el.dataset.act === 'qr') startScan();
       if (el.dataset.act === 'enable') Passkeys.openSettings().catch(() => toast('Could not open Android settings'));
       if (el.dataset.act === 'del') {
         const m = items.find((x) => x.id === el.closest('.trash-row').dataset.id);
@@ -1150,7 +1221,7 @@ function openPasskeyDelete(m) {
   `, actions({
     cancel: openPasskeys,
     confirm: async () => {
-      try { await Passkeys.remove({ id: m.id }); toast('Passkey deleted'); } catch { toast('Could not delete it'); }
+      try { await forgetPasskey(m.id); toast('Passkey deleted'); } catch { toast('Could not delete it'); }
       openPasskeys();
     },
   }));
@@ -1206,6 +1277,7 @@ document.addEventListener('visibilitychange', () => {
     if (settings.autoLock === 0) lockNow();
   } else if (state.session) {
     queueSync();
+    syncPasskeys();
     if (hiddenAt && settings.autoLock > 0 && Date.now() - hiddenAt > settings.autoLock * 1000) lockNow();
   } else if (!$('screen-lock').classList.contains('hidden') && settings.bio) {
     tryBio();
@@ -1457,6 +1529,7 @@ async function syncNow() {
   } finally {
     syncing = false;
   }
+  syncPasskeys(); // passkeys that arrived from another phone
 }
 
 // Another device changed the vault: add what it has and we do not, then try again
@@ -1464,7 +1537,12 @@ async function mergeRemote(remote, rev) {
   try {
     const res = await reopenV2(state.session, remote);
     const have = new Set(state.entries.map((e) => e.id));
-    state.entries = [...state.entries, ...prepareEntries(res.entries).filter((e) => !have.has(e.id))];
+    const remoteList = prepareEntries(res.entries);
+    for (const r of remoteList) {
+      const mine = state.entries.find((e) => e.id === r.id);
+      if (mine && isPk(r) && r.deleted && !mine.deleted) Object.assign(mine, r); // a passkey deleted elsewhere stays deleted
+    }
+    state.entries = [...state.entries, ...remoteList.filter((e) => !have.has(e.id))];
     state.session = res.session; // takes over a password change made on the other device
     localStorage.setItem(VAULT_KEY, JSON.stringify(await saveVaultV2(state.session, state.entries)));
     localStorage.setItem(REV_KEY, String(rev));

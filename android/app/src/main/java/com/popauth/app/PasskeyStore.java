@@ -116,6 +116,55 @@ final class PasskeyStore {
         return new JSONObject(decrypt(id, readBytes(new File(keysDir, id + ".bin"))));
     }
 
+    private static final Pattern B64URL = Pattern.compile("^[A-Za-z0-9_-]+$");
+
+    /** Every passkey including its private key, for backups and sync. The app only calls this while it is unlocked. */
+    synchronized JSONArray exportAll() throws Exception {
+        JSONArray out = new JSONArray();
+        for (Meta m : list()) {
+            try {
+                out.put(load(m.id));
+            } catch (Exception ignored) {
+                // a damaged file is skipped, the others are still exported
+            }
+        }
+        return out;
+    }
+
+    /** Adds passkeys that are not on this phone yet. Returns how many were added. Bad records are skipped. */
+    synchronized int importAll(JSONArray records) {
+        int added = 0;
+        for (int i = 0; i < records.length(); i++) {
+            try {
+                JSONObject r = records.getJSONObject(i);
+                String id = r.optString("id");
+                String rpId = r.optString("rpId");
+                String userId = r.optString("userId");
+                String key = r.optString("privateKey");
+                if (!isSafeId(id) || find(id) != null) continue;
+                if (rpId.isEmpty() || rpId.length() > 255) continue;
+                if (!B64URL.matcher(userId).matches() || userId.length() > 200) continue;
+                if (!B64URL.matcher(key).matches() || key.length() > 200) continue;
+                JSONObject clean = new JSONObject()
+                        .put("id", id).put("rpId", rpId)
+                        .put("rpName", cut(r.optString("rpName"), 200))
+                        .put("userId", userId)
+                        .put("userName", cut(r.optString("userName"), 200))
+                        .put("displayName", cut(r.optString("displayName"), 200))
+                        .put("privateKey", key)
+                        .put("created", r.optLong("created"));
+                add(clean);
+                added++;
+            } catch (Exception ignored) {
+            }
+        }
+        return added;
+    }
+
+    private static String cut(String s, int max) {
+        return s.length() > max ? s.substring(0, max) : s;
+    }
+
     synchronized void remove(String id) {
         if (!isSafeId(id)) return;
         try {

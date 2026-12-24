@@ -44,6 +44,48 @@ public class PasskeysPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void exportAll(PluginCall call) {
+        try {
+            JSObject r = new JSObject();
+            r.put("items", new JSArray(new PasskeyStore(getContext()).exportAll().toString()));
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject("Could not read the passkeys");
+        }
+    }
+
+    @PluginMethod
+    public void importAll(PluginCall call) {
+        try {
+            JSArray recs = call.getArray("records");
+            int added = recs == null ? 0 : new PasskeyStore(getContext()).importAll(recs);
+            JSObject r = new JSObject();
+            r.put("added", added);
+            call.resolve(r);
+        } catch (Exception e) {
+            call.reject("Could not save the passkeys");
+        }
+    }
+
+    /** Hands a scanned "FIDO:/" sign-in QR code to Android, which runs the phone-as-passkey flow for another device. */
+    @PluginMethod
+    public void openFido(PluginCall call) {
+        String uri = call.getString("uri");
+        if (uri == null || !uri.matches("^FIDO:/[0-9]{20,2000}$")) {
+            call.reject("That is not a passkey sign-in QR code");
+            return;
+        }
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("This phone could not open the passkey sign-in");
+        }
+    }
+
+    @PluginMethod
     public void openSettings(PluginCall call) {
         try {
             Intent intent = new Intent("android.settings.CREDENTIAL_PROVIDER");
