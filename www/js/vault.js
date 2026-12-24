@@ -2,12 +2,16 @@
 // Key derivation: PBKDF2-SHA256 (600k iterations). Encryption: AES-256-GCM.
 // The vault password never leaves memory; only the salt, iv and ciphertext are stored.
 
+import { base32Encode } from './base32.js';
+
 const subtle = globalThis.crypto.subtle;
 const enc = new TextEncoder();
 const dec = new TextDecoder();
 
 export const KDF_ITERATIONS = 600000;
 const FORMAT_VERSION = 1;
+const FORMAT_VERSION_2 = 2;
+const RECOVERY_CODE_BYTES = 20; // 160 bits -> 32 base32 chars -> 8 groups of 4
 
 function toB64(bytes) {
   let s = '';
@@ -136,4 +140,105 @@ export function mergeEntries(existing, incoming) {
 
 export function newId() {
   return toB64(random(9)).replace(/[+/=]/g, 'x');
+}
+
+// ---------- Vault v2: entries encrypted with a random data key, wrapped twice --
+
+export function formatRecoveryCode(code) {
+  const clean = String(code).toUpperCase().replace(/[^A-Z2-7]/g, '');
+  return clean.match(/.{1,4}/g).join('-');
+}
+
+export async function generateDataKey() {
+  return subtle.generateKey({ name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
+}
+
+async function wrapKey(wrappingKey, keyToWrap, aad) {
+  const raw = new Uint8Array(await subtle.exportKey('raw', keyToWrap));
+  const sealed = await encryptWithKey(wrappingKey, toB64(raw), aad);
+  return sealed;
+}
+
+async function unwrapKey(wrappingKey, wrapped, aad) {
+  const raw = await decryptWithKey(wrappingKey, wrapped.iv, wrapped.data, aad);
+  return subtle.importKey('raw', fromB64(raw), 'AES-GCM', true, ['encrypt', 'decrypt']);
+}
+
+// Returns { record, key, recoveryCode }. The recovery code is shown once and never stored.
+export async function createVault2(password, entries = [], iterations = KDF_ITERATIONS) {
+  const dataKey = await generateDataKey();
+  const salt = random(16);
+  const recSalt = random(16);
+  const pwKey = await deriveKey(password, salt, iterations);
+  const recoveryCode = formatRecoveryCode(base32Encode(random(RECOVERY_CODE_BYTES)));
+  const recKey = await deriveKey(recoveryCode, recSalt, iterations);
+
+  const pwWrap = await wrapKey(pwKey, dataKey, 'vault-v2-pw');
+  const recWrap = await wrapKey(recKey, dataKey, 'vault-v2-rec');
+  const sealed = await encryptWithKey(dataKey, JSON.stringify(entries), 'vault-v2-data');
+
+  return {
+    key: dataKey,
+    recoveryCode,
+    record: {
+      v: FORMAT_VERSION_2,
+      kdf: 'PBKDF2-SHA256',
+      iter: iterations,
+      salt: toB64(salt),
+      recSalt: toB64(recSalt),
+      pwIv: pwWrap.iv,
+      pwData: pwWrap.data,
+      recIv: recWrap.iv,
+      recData: recWrap.data,
+      ...sealed,
+    },
+  };
+}
+
+// Unlock a v1 or v2 vault with either the vault password or the recovery code.
+// A v1 vault is unlocked with the password and flagged for upgrade (re-save as v2).
+export async function unlockAny(secret, record) {
+  if (!record || (record.v !== FORMAT_VERSION && record.v !== FORMAT_VERSION_2)) {
+    throw new Error('Unknown vault format');
+  }
+  if (record.v === FORMAT_VERSION) {
+    const { entries, key, salt, iter } = await unlockVault(secret, record);
+    return { entries, key, salt, iter, version: 1 };
+  }
+  const iter = record.iter;
+  let dataKey;
+  try {
+    const pwKey = await deriveKey(secret, fromB64(record.salt), iter);
+    dataKey = await unwrapKey(pwKey, { iv: record.pwIv, data: record.pwData }, 'vault-v2-pw');
+  } catch {
+    const recKey = await deriveKey(secret, fromB64(record.recSalt), iter);
+    dataKey = await unwrapKey(recKey, { iv: record.recIv, data: record.recData }, 'vault-v2-rec');
+  }
+  const json = await decryptWithKey(dataKey, record.iv, record.data, 'vault-v2-data');
+  return {
+    entries: JSON.parse(json),
+    key: dataKey,
+    salt: record.salt,
+    recSalt: record.recSalt,
+    iter,
+    version: 2,
+  };
+}
+
+// Re-encrypt entries with the same data key (fast, called on every save).
+// Preserves the password/recovery wrappers from the existing record.
+export async function saveVault2(key, saltB64, recSaltB64, iter, entries, record) {
+  const sealed = await encryptWithKey(key, JSON.stringify(entries), 'vault-v2-data');
+  return {
+    v: FORMAT_VERSION_2,
+    kdf: 'PBKDF2-SHA256',
+    iter,
+    salt: saltB64,
+    recSalt: recSaltB64,
+    pwIv: record.pwIv,
+    pwData: record.pwData,
+    recIv: record.recIv,
+    recData: record.recData,
+    ...sealed,
+  };
 }

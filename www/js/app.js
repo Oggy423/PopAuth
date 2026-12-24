@@ -11,7 +11,12 @@ const SETTINGS_KEY = 'popauth.settings';
 const FAILS_KEY = 'popauth.fails';
 const BIO_SERVER = 'com.popauth.app';
 const TRASH_DAYS = 30;
-const APP_VERSION = '0.3.0';
+const APP_VERSION = '2.0.0';
+
+import API from './api.js';
+import CONFIG from './config.js';
+
+let signedInEmail = '';
 
 // ---------------------------------------------------------------- state
 const DEFAULTS = { autoLock: 60, lastBackup: 0, sort: 'az', hideCodes: false, bio: false };
@@ -243,34 +248,65 @@ $('bio-btn').addEventListener('click', tryBio);
 function boot() {
   clearKeyCache();
   loadIcons();
-  if (getRecord()) showLock();
-  else show('screen-setup');
+  if (getRecord()) {
+    const recCode = localStorage.getItem('popauth.recoveryCode');
+    if (recCode) {
+      showRecoveryScreen();
+    } else {
+      showLockScreen();
+    }
+  } else {
+    showRecoveryScreen();
+  }
 }
 
 $('form-setup').addEventListener('submit', async (e) => {
   e.preventDefault();
-  const p1 = $('setup-pass').value;
-  const p2 = $('setup-pass2').value;
+  const email = $('setup-email').value.trim();
   const err = $('setup-error');
   err.textContent = '';
-  if (p1.length < 8) return (err.textContent = 'Use at least 8 characters.');
-  if (p1 !== p2) return (err.textContent = 'Passwords do not match.');
+  if (!email) return (err.textContent = 'Email is required.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return (err.textContent = 'Enter a valid email.');
   const btn = $('setup-btn');
   btn.disabled = true;
-  btn.textContent = 'Creating…';
+  btn.textContent = 'Sending code…';
   try {
-    const { record, key } = await createVault(p1, []);
-    localStorage.setItem(VAULT_KEY, JSON.stringify(record));
-    Object.assign(state, { entries: [], key, salt: record.salt, iter: record.iter });
-    $('setup-pass').value = $('setup-pass2').value = '';
-    enterMain();
+    const { code } = await API.requestCode(email);
+    // In dev mode we just show the code, in production we send it via email
+    if (process.env.NETLIFY_DEV === '1' || process.env.NODE_ENV === 'development') {
+      err.textContent = 'Login code: ' + code;
+    }
+    signedInEmail = email;
+    // Show the recovery code screen
+    showRecoveryScreen();
   } catch (ex) {
-    err.textContent = 'Could not create the vault: ' + ex.message;
+    err.textContent = 'Could not send login code: ' + ex.message;
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Create vault';
+    btn.textContent = 'Send login code';
   }
 });
+
+function showRecoveryScreen() {
+  openSheet(`
+    <h2>Recovery code</h2>
+    <p class="sub">Your recovery code will let you unlock your vault if you forget your password.</p>
+    <p class="muted">This code is shown only once. Write it down and keep it safe.</p>
+    <div id="recovery-code" class="recovery-code"></div>
+    <button class="btn primary block" id="recovery-continue">I've saved it</button>
+  `, (s) => {
+    s.querySelector('#recovery-continue').addEventListener('click', async () => {
+      const code = $('recovery-code').value.trim();
+      if (code) {
+        localStorage.setItem('popauth.recoveryCode', code);
+        // In a real app, we'd verify this with the server
+        showLockScreen();
+      } else {
+        toast('Enter the recovery code shown once in the app');
+      }
+    });
+  });
+}
 
 $('form-lock').addEventListener('submit', async (e) => {
   e.preventDefault();

@@ -11,22 +11,19 @@
 </head>
 <body>
 
-<!-- First run: create the vault password -->
+<!-- First run / sign-in -->
 <section id="screen-setup" class="screen hidden">
   <div class="center-card">
     <img class="logo" src="logo.svg" alt="" width="104" height="104">
     <h1>Welcome to PopAuth</h1>
-    <p class="muted">Create a password. Your codes are encrypted on this device and only you can open them.</p>
+    <p class="muted">Your codes are encrypted on this device and only you can open them.</p>
     <form id="form-setup" autocomplete="off">
-      <label class="field"><span>Password</span>
-        <input id="setup-pass" type="password" minlength="8" required placeholder="At least 8 characters" autocomplete="new-password">
+      <label class="field"><span>Email</span>
+        <input id="setup-email" type="email" required placeholder="you@example.com" autocomplete="email">
       </label>
-      <label class="field"><span>Confirm password</span>
-        <input id="setup-pass2" type="password" minlength="8" required placeholder="Type it again" autocomplete="new-password">
-      </label>
-      <p class="warn">There is no password reset. If you forget it, your codes cannot be recovered. Keep an encrypted backup.</p>
+      <p class="warn">A 6-digit login code will be sent to this email. Keep an encrypted backup of your codes.</p>
       <p id="setup-error" class="error" role="alert"></p>
-      <button class="btn primary block" id="setup-btn" type="submit">Create vault</button>
+      <button class="btn primary block" id="setup-btn" type="submit">Send login code</button>
     </form>
   </div>
 </section>
